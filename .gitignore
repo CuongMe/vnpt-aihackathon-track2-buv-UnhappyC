@@ -1,0 +1,6 @@
+
+.env.team
+.venv/
+jobs/
+__pycache__/
+*.zip
