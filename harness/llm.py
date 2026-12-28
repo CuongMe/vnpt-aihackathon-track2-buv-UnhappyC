@@ -3,6 +3,7 @@ import asyncio
 import re
 import time
 from collections import deque
+from datetime import datetime, timezone
 
 import openai
 from openai import AsyncOpenAI
@@ -95,6 +96,7 @@ class LLM:
         self.gate = gate_for(api_key, cfg.rpm, cfg.tpm)
         self.dead = set()
         self.usage = {}
+        self.on_error = None          # hàm nhận một dict cho mỗi lỗi gateway (mục 4.4)
 
     def left(self):
         return self.deadline - time.monotonic()
@@ -109,6 +111,14 @@ class LLM:
     def other(self, short, tokens):
         rest = [s for s in self.models if s != short and s not in self.dead]
         return min(rest, key=lambda s: self.gate.delay(s, tokens)) if rest else short
+
+    def note(self, short, e):
+        """Đủ thông tin mục 4.4 cần khi báo lỗi cho BTC: thời điểm, model, mã HTTP, nội dung lỗi, id."""
+        if self.on_error:
+            body = e.body if isinstance(getattr(e, "body", None), dict) else {}
+            self.on_error({"time": datetime.now(timezone.utc).isoformat(timespec="seconds"), "model": self.models[short],
+                           "http": getattr(e, "status_code", None), "type": type(e).__name__, "error": message_of(e)[:500],
+                           "id": body.get("id") or getattr(e, "request_id", None)})
 
     def params(self, short, thinking, plain):
         think = thinking and not plain
@@ -143,7 +153,11 @@ class LLM:
             if tools:
                 kw.update(tools=tools, tool_choice="required" if force_tool else "auto")
             try:
-                r = await self.client.chat.completions.create(**kw)
+                try:
+                    r = await self.client.chat.completions.create(**kw)
+                except openai.APIError as e:
+                    self.note(short, e)
+                    raise
                 if not r.choices:
                     raise ValueError("phản hồi không có choices")
                 if r.usage:
@@ -159,6 +173,8 @@ class LLM:
                 after = e.response.headers.get("retry-after", "")
                 self.gate.hit_429(short, float(after) if after.replace(".", "", 1).isdigit() else None)
                 continue
+            except (openai.NotFoundError, openai.AuthenticationError):
+                raise                # sai địa chỉ gateway hoặc sai key: gửi lại vô ích
             except openai.PermissionDeniedError as e:
                 last = e
                 self.dead.add(short)

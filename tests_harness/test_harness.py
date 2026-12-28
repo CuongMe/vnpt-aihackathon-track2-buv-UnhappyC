@@ -69,6 +69,7 @@ def app(tmp_path):
 
 
 def play(script, tmp_path, monkeypatch, task="Ghi `/app/output/answer.json`.", env=None, **cfg):
+    cfg.setdefault("plan", False)
     monkeypatch.setenv("VNPTAI_MODELS", MODELS); monkeypatch.setenv("VNPTAI_API_KEY", KEY)
     gw, logs = Gateway(script), tmp_path / "agent"
     logs.mkdir()
@@ -153,6 +154,33 @@ def test_bad_calls_and_text_only(app, tmp_path, monkeypatch):
     assert gw.requests[3]["model"].endswith("v-pro") and gw.requests[3]["reasoning_effort"] == "medium"
     assert gw.requests[4]["tool_choice"] == "required"
     json.loads(gw.requests[1]["messages"][2]["tool_calls"][0]["function"]["arguments"])
+
+
+def test_plan_by_pro_and_script_fix_by_flash(app, tmp_path, monkeypatch):
+    bad = call("python", code="print(1/0)")
+    gw, t, *_, err = play([{"content": "KẾ HOẠCH: đọc quy chế"}, bad, WRITE, FIN, FIN], tmp_path, monkeypatch, plan=True)
+    names = [r["model"].split("/")[1] for r in gw.requests]
+    assert err is None and names == ["v-pro", "v-swift", "v-flash", "v-swift", "v-swift"]
+    assert gw.requests[0]["reasoning_effort"] == "medium" and "tools" not in gw.requests[0]
+    assert "KẾ HOẠCH" in gw.requests[1]["messages"][1]["content"] and gw.requests[2]["tool_choice"] == "required"
+    assert [s["extra"]["purpose"] for s in t["steps"] if s["source"] == "agent"][0] == "plan"
+
+
+def test_slow_plan_is_skipped(app, tmp_path, monkeypatch):
+    def slow(req):
+        import time; time.sleep(3)
+        return {"content": "muộn"}
+    gw, *_, err = play([slow, WRITE, FIN, FIN], tmp_path, monkeypatch, plan=True, plan_timeout=1)
+    assert err is None and (app / "output/answer.json").exists() and "muộn" not in str(gw.requests[1]["messages"])
+
+
+def test_errors_are_logged_and_404_stops(app, tmp_path, monkeypatch):
+    e = lambda c, m: {"error": {"code": c, "message": m}}
+    gw, *_, err = play([(503, e("x", "down " + KEY)), (404, e("nf", "sai duong dan"))], tmp_path, monkeypatch)
+    raw = (tmp_path / "agent/gateway_errors.jsonl").read_text()
+    rows = [json.loads(l) for l in raw.splitlines()]
+    assert type(err).__name__ == "NotFoundError" and len(gw.requests) == 2 and KEY not in raw
+    assert [r["http"] for r in rows] == [503, 404] and all(r["time"] and "/v-" in r["model"] and r["error"] for r in rows)
 
 
 def test_length_disables_thinking(app, tmp_path, monkeypatch):

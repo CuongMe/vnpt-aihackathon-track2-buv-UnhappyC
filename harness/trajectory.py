@@ -40,6 +40,13 @@ class Trajectory:
             {**({"source_call_id": call_id} if call_id in ids else {}), "content": text[:20000]})
         self.save()
 
+    def gateway_error(self, item):
+        line = json.dumps(item, ensure_ascii=False)
+        if self.secret:
+            line = line.replace(self.secret, "***")
+        with open(os.path.join(os.path.dirname(self.path), "gateway_errors.jsonl"), "a", encoding="utf-8", errors="replace") as f:
+            f.write(line + "\n")
+
     def save(self):
         text = json.dumps(self.data, ensure_ascii=False, indent=1)
         if self.secret:

@@ -18,6 +18,17 @@ Thử cấu hình khác mà không sửa code: `--ak main=v-pro`, `--ak thinking
 
 Test (không cần Docker hay key, nhưng ghi đè thư mục `/app` nên chỉ chạy trong máy ảo hoặc container): `pip install pytest && pytest tests_harness`
 
+## Đo ba tiêu chí vòng 2
+
+```bash
+for i in 1 2 3; do track2 run -p tasks/examples --agent-import-path harness.agent:VAgent --job-name lan$i; done
+python -m harness.summary jobs/lan1 jobs/lan2 jobs/lan3   # điểm, số task đúng cả ba lượt, token theo model
+```
+
+Bỏ bước lập kế hoạch để so: `--ak plan=false`. Khi cần báo lỗi cho BTC, gửi dòng tương ứng trong `agent/gateway_errors.jsonl` của lượt chạy (thời điểm, model, mã HTTP, nội dung lỗi, id).
+
+Test với container thật của BTC mà không cần key: `bash tests_harness/offline.sh`.
+
 ## Tệp
 
 | Tệp | Việc |
@@ -25,6 +36,8 @@ Test (không cần Docker hay key, nhưng ghi đè thư mục `/app` nên chỉ 
 | `agent.py` | Lớp `VAgent`, vòng lặp, kiểm tra tham số, chống lặp, soát trước khi kết thúc |
 | `llm.py` | Gateway, hạn mức chung, thử lại, đổi model |
 | `box.py` | Công cụ chạy trong container: đọc tài liệu, ảnh, web, màn hình, kiểm tra kết quả |
+| `check_models.py`, `summary.py` | Kiểm ba model bằng key thật; tổng hợp điểm, độ ổn định, token |
+| `../docker/` | Bản nháp Docker image cho vòng 2, chưa build thử |
 | `context.py`, `trajectory.py`, `prompts.py`, `config.py` | Rút gọn lịch sử, nhật ký, câu lệnh cho model, thông số |
 
 ## Đối chiếu tài liệu LLM API v1.2
@@ -37,9 +50,11 @@ Test (không cần Docker hay key, nhưng ghi đè thư mục `/app` nên chỉ 
 | 3.3 | `enable_thinking` cho Flash/Swift, `reasoning_effort` cho Pro, `max_tokens` từ 8192; `length` thì tắt suy luận | `LLM.params`, `Run.loop` |
 | 3.4 | Ảnh base64 đúng định dạng trong tin nhắn user/tool, giảm kích thước, cắt vùng | `box.view`, `Run.transcribe` |
 | 3.5 | Kiểm tra `arguments`; mỗi `tool_call_id` một tin nhắn tool; `required` khi model trả lệnh dạng chữ | `Run.parse`, `Run.loop` |
+| 4.1 | V Pro lập kế hoạch, V Flash viết lệnh | `Run.plan`; V Flash viết lại script python vừa lỗi (`Run.loop`) |
 | 3.6 | Streaming | Không dùng: README của kit yêu cầu `"stream": false` |
 | 3.7 | Mã lỗi 400, 403, 429, 500, 503 | `LLM.chat` |
 | 3.8 | 20 yêu cầu và 200.000 token mỗi phút, chung mọi task | `Gate` |
 | 4.1 | `AsyncOpenAI` | `LLM.__init__` |
 | 4.2 | Timeout mỗi request, tính cả thời gian thử lại, không để harness dừng vì lỗi | `LLM.chat` (`max_retries=0`, tự thử lại theo thời gian còn lại), `VAgent.run` |
-| 4.3 | Không để lộ key trong log | `Trajectory.save` che key |
+| 4.3 | Không để lộ key trong log | `Trajectory.save` và `gateway_error` che key |
+| 4.4 | Thông tin để báo lỗi cho BTC | `gateway_errors.jsonl` |

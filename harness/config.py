@@ -7,6 +7,9 @@ class Config:
     main: str = "v-swift"          # model chạy vòng lặp chính
     hard: str = "v-pro"            # model gọi vào khi bị kẹt
     long: str = "v-flash"          # model tóm tắt lịch sử (ngữ cảnh 128K)
+    code: str = "v-flash"          # model viết lại script python vừa bị lỗi
+    plan: bool = True              # V Pro lập kế hoạch trước khi làm (mục 4.1)
+    plan_timeout: float = 75       # giây; quá thì bỏ qua kế hoạch và làm luôn
     thinking: bool = True          # bật suy luận cho Flash/Swift
     effort: str = "medium"         # reasoning_effort của V Pro: low | medium | xhigh
     max_tokens: int = 8192         # tài liệu khuyên từ 8192 khi bật suy luận

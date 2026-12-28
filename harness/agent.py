@@ -22,7 +22,7 @@ from .config import Config
 from .llm import LLM, ContextOverflow, OutOfTime
 from .trajectory import Trajectory
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 BOX = "/tmp/.agent/box.py"
 MARK = "@@BOX@@"
 
@@ -52,6 +52,7 @@ class VAgent(BaseAgent):
         deadline = time.monotonic() + self.cfg.time_limit
         llm = LLM(conn.resolved_base_url, conn.api_key, names, self.cfg, deadline)
         traj = Trajectory(self.logs_dir / "trajectory.json", self.name(), VERSION, self.cfg.main, self.session_id, conn.api_key)
+        llm.on_error = traj.gateway_error
         run = Run(self.cfg, llm, traj, environment, instruction, self.logger)
         try:
             await run.loop()
@@ -95,6 +96,7 @@ class Run:
         self.tools.append(P.FINISH)
         self.names = {t["function"]["name"]: t["function"]["parameters"] for t in self.tools}
         self.messages = [{"role": "system", "content": system}]
+        self.fix_script = False      # script python vừa lỗi: bước sau giao cho V Flash viết lại
         self.repeats, self.errors, self.reviewed, self.hard_until = {}, 0, False, 0
         self.scan_texts, self.spills = {}, 0
         self.known = (0, 0)      # (số tin nhắn, prompt_tokens) của lần gọi gần nhất
@@ -272,21 +274,38 @@ class Run:
             note += "\n\n[Sổ tay /tmp/ghi_chu.md do chính bạn ghi]\n" + own[-8000:]
         self.messages = [*head, {"role": "user", "content": "[Tóm tắt các bước trước]\n" + note}, *recent]
 
+    async def plan(self, first):
+        """V Pro lập kế hoạch từ đề bài. Hỏng hoặc chậm thì bỏ qua: kế hoạch chỉ là gợi ý."""
+        body = [{"role": "system", "content": P.PLAN}, {"role": "user", "content": first}]
+        try:
+            r, short = await asyncio.wait_for(
+                self.llm.chat(body, model=self.cfg.hard, est=ctx.size(body), thinking=True), self.cfg.plan_timeout)
+        except (asyncio.TimeoutError, openai.APIError, ContextOverflow, OutOfTime) as e:
+            self.traj.add("system", "Bỏ qua bước lập kế hoạch: %s" % type(e).__name__)
+            return ""
+        self.traj.model(r, short, "plan")
+        text = (r.choices[0].message.content or "").strip()
+        return "\n\n[Kế hoạch gợi ý, lập trước khi đọc tài liệu; tài liệu nói khác thì theo tài liệu]\n" + text[:4000] if text else ""
+
     # ---- vòng lặp
     async def loop(self):
         self.traj.add("user", self.task)
         env = await self.box("snap", timeout=60)
         first = "%s\n\n---\n[Môi trường]\n%s" % (self.task, env["text"])
+        if self.cfg.plan:
+            first += await self.plan(first)
         self.messages.append({"role": "user", "content": first})
         force, think, warned = False, self.cfg.thinking, 0
         while self.step < self.cfg.max_steps:
             self.step += 1
             await self.compact()
             hard = self.step <= self.hard_until
+            coding, self.fix_script = self.fix_script and not hard, False
+            model = self.cfg.hard if hard else self.cfg.code if coding else self.cfg.main
             for attempt in range(3):
                 try:
-                    r, short = await self.llm.chat(self.messages, model=self.cfg.hard if hard else self.cfg.main,
-                                                   est=self.tokens(), tools=self.tools, force_tool=force, thinking=think)
+                    r, short = await self.llm.chat(self.messages, model=model, est=self.tokens(), tools=self.tools,
+                                                   force_tool=force or coding, thinking=think)
                     break
                 except ContextOverflow:
                     if attempt == 2:
@@ -355,6 +374,7 @@ class Run:
             text += "\n[Bạn đã gọi y hệt %d lần với cùng kết quả. Xem lại kết quả và đổi cách làm, hoặc kết thúc.]" % n
             self.hard_until = self.step + 4
         if r.get("error"):
+            self.fix_script = name == "python"
             self.stuck()
         else:
             self.errors = 0

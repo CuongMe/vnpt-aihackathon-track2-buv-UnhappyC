@@ -28,6 +28,14 @@ Phần mềm trên màn hình: dùng công cụ screen. Mỗi lần gọi gửi 
 - Trang mở PDF trong trình duyệt: cuộn hoặc phím Page_Down; quay lại bằng alt+Left. Có thể gõ địa chỉ vào thanh địa chỉ (ctrl+l)."""
 
 
+PLAN = """Bạn lập kế hoạch cho một agent làm việc văn phòng trong container. Bạn chỉ thấy đề bài và danh sách tệp, chưa thấy nội dung tệp.
+Viết ngắn, tối đa 250 chữ, không giải bài, không đoán số liệu:
+1. Tài liệu, trang, thư phải đọc trước và cần tìm gì trong đó.
+2. Các bước làm theo thứ tự; bước nào ghi lên phần mềm thì để sau khi đã quyết định xong mọi mục.
+3. Bẫy dễ sai của riêng đề này: phạm vi, ngoại lệ, ngày, định dạng, thứ tự ưu tiên mã lý do.
+4. Danh sách kiểm trước khi kết thúc: đúng tệp, đúng khóa, đúng kiểu dữ liệu."""
+
+
 def fn(name, description, props, required=()):
     return {"type": "function", "function": {"name": name, "description": description, "parameters": {
         "type": "object", "properties": props, "required": list(required)}}}
