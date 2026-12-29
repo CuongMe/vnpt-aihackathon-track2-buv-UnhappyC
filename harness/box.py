@@ -14,18 +14,41 @@ MARK = "@@BOX@@"
 
 
 def need(module, package=None):
+    """Nạp thư viện, thiếu thì cài từ PyPI. Cài hỏng thì nhớ lại 5 phút, để các lệnh sau không mất thêm giờ của task."""
     try:
         return __import__(module)
     except ImportError:
-        cmd = [sys.executable, "-m", "pip", "install", "-q", "--disable-pip-version-check", package or module]
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
-        if r.returncode:
-            r = subprocess.run(cmd + ["--break-system-packages"], capture_output=True, text=True, timeout=90)
-        if r.returncode:
-            raise RuntimeError("không cài được %s: %s" % (package or module, r.stderr[-300:]))
-        import importlib
-        importlib.invalidate_caches()
-        return __import__(module)
+        pass
+    failed = os.path.join(HOME, "no_" + module)
+    if os.path.exists(failed) and time.time() - os.path.getmtime(failed) < 300:
+        raise RuntimeError("không có thư viện %s và không cài được" % module)
+    cmd = [sys.executable, "-m", "pip", "install", "-q", "--disable-pip-version-check", "--retries", "1", "--timeout", "10", package or module]
+    why = ""
+    for extra in ([], ["--break-system-packages"]):
+        try:
+            r = subprocess.run(cmd + extra, capture_output=True, text=True, timeout=60)
+        except subprocess.TimeoutExpired:
+            why = "quá 60 giây"
+            break
+        if not r.returncode:
+            import importlib
+            importlib.invalidate_caches()
+            return __import__(module)
+        why = r.stderr[-300:]
+    try:
+        os.makedirs(HOME, exist_ok=True)
+        open(failed, "w").close()
+    except OSError:
+        pass
+    raise RuntimeError("không cài được %s: %s" % (package or module, why))
+
+
+def have(module, package=None):
+    try:
+        need(module, package)
+        return True
+    except (RuntimeError, ImportError):
+        return False
 
 
 # ---------------------------------------------------------------- tài liệu
@@ -140,7 +163,28 @@ def _marks(p):
     return len(add)
 
 
+def _poppler(path, pages=None):
+    """Đọc PDF bằng pdftotext khi không có pdfplumber: mất phần nhận dấu vẽ và bảng, nhưng vẫn có chữ và biết trang nào là trang quét."""
+    r = subprocess.run(["pdftotext", "-layout", path, "-"], capture_output=True, timeout=60)
+    if r.returncode:
+        raise RuntimeError(r.stderr.decode("utf-8", "replace")[-200:])
+    texts = r.stdout.decode("utf-8", "replace").split("\f")[:-1]
+    with open(path, "rb") as f:
+        digest = hashlib.sha256(f.read()).hexdigest()
+    out = ["[PDF %d trang]" % len(texts)]
+    for i in _pages(pages, len(texts)):
+        text, note = texts[i].strip(), ""
+        if len(text) < 40:
+            seen = scan_text(path, i + 1, "%s#%d" % (digest, i))
+            note = "  (trang quét, không có lớp chữ: đọc bằng read_docs hoặc view_image)" if seen is None else "  (trang quét, chép bằng mắt; số quan trọng nên kiểm lại bằng view_image)"
+            text = text if seen is None else seen
+        out.append("--- trang %d%s\n%s" % (i + 1, note, text))
+    return "\n".join(out)
+
+
 def _pdf(path, pages=None):
+    if not have("pdfplumber") and shutil.which("pdftotext"):
+        return _poppler(path, pages)
     pl = need("pdfplumber")
     out = []
     with pl.open(path) as d:
@@ -360,18 +404,40 @@ def red_ink(im):
     return ", ".join(names[r][c] for (r, c), n in sorted(cells.items()) if n > w * h / 9 * 0.02)
 
 
+def _ppm(path, page, dpi):
+    r = subprocess.run(["pdftoppm", "-png", "-r", str(dpi), "-f", str(page), "-l", str(page), path], capture_output=True, timeout=60)
+    if not r.stdout:
+        raise ValueError("không mở được trang %s: %s" % (page, r.stderr.decode("utf-8", "replace")[-200:]))
+    return r.stdout
+
+
+def _view_plain(path, page, crop):
+    """Không có Pillow: gửi nguyên ảnh, không cắt được."""
+    with open(path, "rb") as f:
+        raw = f.read()
+    if raw[:4] == b"%PDF":
+        raw = _ppm(path, page, 110)
+    mime = "image/jpeg" if raw[:2] == b"\xff\xd8" else "image/webp" if raw[8:12] == b"WEBP" else "image/png"
+    return {"text": "%s trang %s%s" % (path, page, " (không cắt được ảnh, đây là cả trang)" if crop else ""), "image": base64.b64encode(raw).decode(), "mime": mime, "red": ""}
+
+
 def view(path, page=1, crop=None, max_pixels=1300000, trim=False):
     """crop = [trái, trên, phải, dưới] theo tỉ lệ 0..1."""
-    need("PIL", "pillow")
+    if not have("PIL", "pillow"):
+        return _view_plain(path, page, crop)
     from PIL import Image, ImageOps
     with open(path, "rb") as f:
         head = f.read(4)
     if head == b"%PDF":
-        d = need("pypdfium2").PdfDocument(path)
-        if not 1 <= int(page) <= len(d):
-            raise ValueError("PDF chỉ có %d trang" % len(d))
-        im = d[int(page) - 1].render(scale=(220 if crop else 130) / 72).to_pil()
-        note = "trang %s/%d" % (page, len(d))
+        if have("pypdfium2") or not shutil.which("pdftoppm"):
+            d = need("pypdfium2").PdfDocument(path)
+            if not 1 <= int(page) <= len(d):
+                raise ValueError("PDF chỉ có %d trang" % len(d))
+            im = d[int(page) - 1].render(scale=(220 if crop else 130) / 72).to_pil()
+            note = "trang %s/%d" % (page, len(d))
+        else:
+            im = Image.open(io.BytesIO(_ppm(path, page, 220 if crop else 130)))
+            note = "trang %s" % page
         if trim:
             im = unmargin(im.convert("RGB"))
     else:
@@ -730,8 +796,11 @@ def _grab():
     raise RuntimeError("không chụp được màn hình: " + r.stderr.decode("utf-8", "replace")[-200:])
 
 
+def _size(png):
+    return int.from_bytes(png[16:20], "big"), int.from_bytes(png[20:24], "big")
+
+
 def _open(png):
-    need("PIL", "pillow")
     from PIL import Image
     return Image.open(io.BytesIO(png)).convert("RGB")
 
@@ -740,6 +809,8 @@ def _changed(a, b):
     """Vùng khác nhau giữa hai ảnh màn hình; None nếu giống nhau hoặc chỉ khác con trỏ nhấp nháy."""
     if a == b or not a or not b:
         return None
+    if not have("PIL", "pillow"):
+        return (0, 0) + _size(b)
     from PIL import ImageChops
     x, y = _open(a), _open(b)
     if x.size != y.size:
@@ -771,6 +842,8 @@ def _settle(last=None, most=3.0):
 
 def _shift(a, b):
     """Nội dung trôi dọc bao nhiêu pixel giữa hai ảnh (dương = cuộn xuống); 0 nếu không xác định được."""
+    if not have("PIL", "pillow"):
+        return 0
     rows = []
     for png in (a, b):
         im = _open(png)
@@ -968,6 +1041,10 @@ def ready(most=25):
     while True:
         try:
             png = _grab()
+            if not have("PIL", "pillow"):        # ảnh một màu nén còn vài KB
+                if len(png) > 6000:
+                    return _settle()
+                raise OSError("màn hình trống")
             colors = _open(png).resize((160, 100)).getcolors(16000) or []
             if len(colors) > 12 and max(n for n, _ in colors) < 15600:
                 return _settle()
@@ -986,11 +1063,11 @@ def screen(actions=None, crop=None, scale=None, each=False, wait_ready=False):
     except OSError:
         last = None
     log, frames, start, err = [], [], last, None
-    size = _open(last).size if last else None
+    size = _size(last) if last else None
     for n, a in enumerate(actions or []):
         if size is None:
             last = start = _grab()
-            size = _open(last).size
+            size = _size(last)
         try:
             if str(a.get("action")).lower() == "wait":
                 time.sleep(min(8.0, float(a.get("seconds") or 1)))
@@ -1016,7 +1093,7 @@ def screen(actions=None, crop=None, scale=None, each=False, wait_ready=False):
     png = ready() if wait_ready else _settle(last if actions else None)
     with open(SHOT(), "wb") as f:
         f.write(png)
-    size = _open(png).size
+    size = _size(png)
     text = "màn hình %dx%d" % size
     if actions and start:
         box = _changed(start, png)
@@ -1089,7 +1166,7 @@ def warm():
                       ((".png", ".jpg", ".jpeg"), [("PIL", "pillow")])):
         if any(n.endswith(ext) for n in names):
             for m, p in mods:
-                need(m, p)
+                have(m, p)
     return "ok"
 
 

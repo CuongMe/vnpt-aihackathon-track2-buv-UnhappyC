@@ -1,6 +1,15 @@
 # Harness Track 2
 
-Chạy trong thư mục gốc của kit, sau khi cài kit (`pip install .`) và tạo `.env.team` theo tài liệu của BTC:
+**Repo này chỉ chứa harness, không có kit của BTC.** Đứng trong repo mà gọi `track2` sẽ báo `không thấy track2.json`; đặt cả repo vào trong kit sẽ báo `No module named 'harness'`. Cách chắc nhất, đứng ở đâu cũng được:
+
+```bash
+THU=1 bash harness/chay.sh <thư mục kit có track2.json>   # chép harness vào kit, cài nếu thiếu, kiểm máy và key, chạy 6 task ví dụ
+bash harness/chay.sh <thư mục kit>                        # như trên rồi chạy đủ 100 task, soát, đóng gói (không tự nộp)
+```
+
+Không chạy được thì vào thư mục kit và khám: `python -m harness` (kèm `jobs/<tên>` để đọc lỗi của một lượt đã chạy). Lệnh này nói rõ hỏng ở đâu, cách sửa, và không in key.
+
+Muốn tự gõ từng lệnh: chạy trong thư mục gốc của kit, sau khi cài kit (`pip install .`) và tạo `.env.team` theo tài liệu của BTC:
 
 ```bash
 track2 doctor
@@ -9,13 +18,6 @@ track2 run -p tasks/examples/d4.tong-tien-hoa-don.s0008 --agent-import-path harn
 track2 run -p tasks/examples --agent-import-path harness.agent:VAgent                              # cả 6 task ví dụ
 track2 batch run --batch-id b0001 --agent-import-path harness.agent:VAgent -n 2                    # đủ 100 task
 track2 submit pack b0001
-```
-
-Hoặc một lệnh làm hết, từ kiểm máy tới đóng gói (không tự nộp), log ghi vào `ket_qua_*.txt`:
-
-```bash
-THU=1 bash harness/chay.sh   # chỉ thử 6 task ví dụ
-bash harness/chay.sh         # thử 6 task ví dụ rồi chạy đủ 100 task
 ```
 
 Kit chỉ hỗ trợ Linux x86_64 hoặc Windows (WSL); macOS không nằm trong danh sách.
@@ -76,7 +78,7 @@ Test với container thật của BTC mà không cần key: `bash tests_harness/
 | `llm.py` | Gateway, hạn mức chung, thử lại, đổi model |
 | `box.py` | Công cụ chạy trong container: đọc tài liệu, ảnh, web, màn hình, kiểm tra kết quả |
 | `check_models.py`, `summary.py` | Kiểm ba model bằng key thật; tổng hợp điểm, độ ổn định, token |
-| `quality.py` | Soát kết quả của batch đã chạy |
+| `quality.py`, `__main__.py`, `chay.sh` | Soát kết quả của batch đã chạy; khám vì sao không chạy; chạy trọn quy trình |
 | `../tests_harness/gui_sim.py` | App mô phỏng cho task màn hình, dữ liệu lấy từ seed của kit |
 | `../docker/` | Bản nháp Docker image cho vòng 2, chưa build thử |
 | `context.py`, `trajectory.py`, `prompts.py`, `config.py` | Rút gọn lịch sử, nhật ký, câu lệnh cho model, thông số |

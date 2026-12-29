@@ -24,7 +24,7 @@ from .config import Config
 from .llm import LLM, ContextOverflow, OutOfTime
 from .trajectory import Trajectory
 
-VERSION = "1.7.0"
+VERSION = "1.7.1"
 BOX = "/tmp/.agent/box.py"
 MARK = "@@BOX@@"
 DOUBT = re.compile(r"không đọc được|\d\?|\?\d")

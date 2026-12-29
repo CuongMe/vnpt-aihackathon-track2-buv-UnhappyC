@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from test_harness import FIN, ROOT, app, call, paired, play          # noqa: F401 (app là fixture)
+from test_harness import FIN, ROOT, app, bare, call, paired, play          # noqa: F401 (app là fixture)
 
 SIM = str(ROOT / "tests_harness/gui_sim.py")
 PUBLIC = ROOT / "tasks/public"
@@ -118,3 +118,12 @@ def test_browser_end_to_end(app, tmp_path, monkeypatch, style):
         gw, *_, err = play([route], tmp_path, monkeypatch, task=(task / "instruction.md").read_text(), review="critic", env={"BOX_GUI": "http://127.0.0.1:%d" % port})
     assert err is None and json.loads(state.read_text())["phieu"] == {"PC-4441": ["VUOT_HAN_MUC"], "PC-4442": ["duyet"]}
     assert "Vùng thay đổi" in seen["main"][2]["messages"][-1]["content"][0]["text"]
+
+
+@pytest.mark.skipif(not X or not tk_python(), reason="thiếu Xvfb, xdotool, import hoặc tkinter")
+def test_screen_without_pillow(app, tmp_path, monkeypatch, bare):
+    task, state = PUBLIC / "d2.duyet-chi-quy.s0100", tmp_path / "state.json"
+    route, seen = brain([scr(tap(80, 71)), scr(tap(1142, 247)), FIN, FIN])
+    with Desk(":99", "1280x800", [tk_python(), SIM, "tk", str(task), str(state)]):
+        *_, err = play([route], tmp_path, monkeypatch, task=(task / "instruction.md").read_text(), env=bare)
+    assert err is None and json.loads(state.read_text()) == {"PC8211-02": "Đã duyệt"}

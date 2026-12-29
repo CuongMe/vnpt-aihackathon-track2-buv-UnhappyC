@@ -585,3 +585,39 @@ def test_red_ink_and_server_warnings(box, app, monkeypatch):
     u = "http://127.0.0.1:%d" % s.server_port
     Path("/tmp/.agent/lock").unlink(missing_ok=True); Path("/tmp/.agent/posts.json").unlink(missing_ok=True)
     assert "trang đăng nhập" in box.web(u + "/ds") and "KHÔNG RÕ" in box.web(u + "/loi", "POST", form={"a": 1}) and "có vẻ báo lỗi" in box.web(u + "/ok", "POST", form={"a": 1})
+
+
+@pytest.fixture
+def bare(tmp_path, monkeypatch):
+    """Container không có thư viện nào và không ra được PyPI."""
+    lib = tmp_path / "lib"
+    for m in ("pdfplumber", "pypdfium2", "PIL"):
+        (lib / m).mkdir(parents=True); (lib / m / "__init__.py").write_text("raise ImportError('khong co')")
+    return {"PYTHONPATH": str(lib), "PIP_INDEX_URL": "http://127.0.0.1:9/x", "PIP_NO_INPUT": "1"}
+
+
+@pytest.mark.skipif(not (shutil.which("pdftotext") and shutil.which("pdftoppm")), reason="thiếu poppler")
+def test_documents_without_any_library(app, tmp_path, monkeypatch, bare):
+    text = next((ROOT / "tasks/public").glob("d2.duyet-chi-quy.s0100/environment/files/*.pdf"))
+    scan = sorted((ROOT / "tasks/public/d5.ho-so-du-thau.s0100/environment/ho_so").glob("*.pdf"))[0]
+    shutil.copy(text, app / "files/quy_che.pdf"); shutil.copy(scan, app / "files/quet.pdf")
+    seen = []
+    def route(req):
+        if "Chép lại" in str(req["messages"][0]["content"]):
+            names = [p["text"] for p in req["messages"][1]["content"] if p["type"] == "text"]
+            assert all(p["image_url"]["url"].startswith("data:image/png;base64,iVBOR") for p in req["messages"][1]["content"] if p["type"] == "image_url")
+            return {"content": "\n".join("##### %s\nNOI DUNG QUET" % n for n in names)}
+        seen.append(req)
+        return [call("view_image", path="/app/files/quet.pdf", page=1, crop=[0, 0, 1, 0.5]), WRITE, FIN, FIN][min(len(seen), 4) - 1]
+    *_, err = play([route], tmp_path, monkeypatch, env=bare)
+    first = str(seen[0]["messages"][1]["content"])
+    assert err is None and "tiền mặt" in first and "NOI DUNG QUET" in first and "LỖI" not in first
+    assert seen[1]["messages"][-1]["content"][1]["type"] == "image_url"
+
+
+def test_diagnosis_never_prints_key(tmp_path):
+    (tmp_path / ".env.team").write_text("VNPTAI_API_KEY=%s\nVNPTAI_BASE_URL=http://127.0.0.1:9/v1\nVNPTAI_MODELS=%s\n" % (KEY, MODELS))
+    d = tmp_path / "jobs/x/t1"; (d / "agent").mkdir(parents=True)
+    (d / "result.json").write_text(json.dumps({"exception_info": {"exception_type": "BadRequestError", "exception_message": "sai key " + KEY}}))
+    r = subprocess.run([sys.executable, "-m", "harness"], cwd=tmp_path, env={**os.environ, "PYTHONPATH": str(ROOT)}, capture_output=True, text=True)
+    assert r.returncode == 1 and "CHỈ chứa harness" in r.stdout and "BadRequestError" in r.stdout and KEY not in r.stdout + r.stderr
