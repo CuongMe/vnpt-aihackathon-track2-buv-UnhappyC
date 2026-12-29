@@ -1,7 +1,19 @@
 """Quản lý ngữ cảnh: ước lượng token, bỏ ảnh cũ, cắt kết quả cũ, tóm tắt khi vẫn còn dài."""
+import base64
 import json
 
 IMAGE_TOKENS = 1300
+
+
+def image_tokens(part):
+    """Khoảng 1 token cho 1024 điểm ảnh (mục 3.4). Kích thước lấy từ đầu tệp PNG; loại khác dùng mức chung."""
+    try:
+        raw = base64.b64decode(part["image_url"]["url"].split(",", 1)[1][:48])
+        if raw[:4] == b"\x89PNG":
+            return int.from_bytes(raw[16:20], "big") * int.from_bytes(raw[20:24], "big") // 1024 + 20
+    except (KeyError, IndexError, ValueError):
+        pass
+    return IMAGE_TOKENS
 
 
 def size(messages):
@@ -11,7 +23,7 @@ def size(messages):
         c = m.get("content")
         if isinstance(c, list):
             for p in c:
-                n += IMAGE_TOKENS if p["type"] == "image_url" else len(p["text"]) / 2.8
+                n += image_tokens(p) if p["type"] == "image_url" else len(p["text"]) / 2.8
         else:
             n += len(c or "") / 2.8
         if m.get("tool_calls"):
@@ -20,13 +32,15 @@ def size(messages):
 
 
 def drop_images(messages, keep):
+    """Giữ các tin nhắn có ảnh gần nhất, tổng cộng khoảng keep ảnh; tin nhắn mới nhất luôn được giữ."""
     seen = 0
     for m in reversed(messages):
         if isinstance(m.get("content"), list) and any(p["type"] == "image_url" for p in m["content"]):
-            seen += 1
-            if seen > keep:
+            first = not seen
+            seen += sum(p["type"] == "image_url" for p in m["content"])
+            if seen > keep and not first:
                 text = "\n".join(p["text"] for p in m["content"] if p["type"] == "text")
-                m["content"] = text + "\n[ảnh cũ đã bỏ khỏi ngữ cảnh; gọi lại công cụ nếu cần xem]"
+                m["content"] = text + "\n[ảnh cũ đã bỏ; nội dung đã đọc nằm ở các note]"
 
 
 def trim_tools(messages, keep_last=6, limit=1500):

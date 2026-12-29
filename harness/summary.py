@@ -8,6 +8,7 @@ import hashlib
 import json
 import sys
 import zipfile
+from datetime import datetime
 from pathlib import Path
 
 
@@ -34,6 +35,15 @@ def digest(trial):
     return h.hexdigest() if files else None
 
 
+def seconds(r):
+    t = r.get("agent_execution") or {}
+    try:
+        a, b = (datetime.fromisoformat(t[k].replace("Z", "+00:00")) for k in ("started_at", "finished_at"))
+        return (b - a).total_seconds()
+    except (KeyError, AttributeError, ValueError):
+        return 0.0
+
+
 def load(job):
     rows = {}
     for f in sorted(Path(job).glob("*/result.json")):
@@ -49,6 +59,8 @@ def load(job):
             "calls": len(steps), "tokens": sum(use.values()), "use": use, "reward": rewards.get("reward"), "digest": digest(f.parent),
             "error": (r.get("exception_info") or {}).get("exception_type"),
             "gateway": len(log.read_text(encoding="utf-8").splitlines()) if log.is_file() else 0,
+            "out": digest(f.parent) is not None, "secs": seconds(r),
+            "time": ((r.get("agent_result") or {}).get("metadata") or {}).get("time") or {},
             "early": any("hết thời gian" in str(s.get("message")) for s in t.get("steps", []) if s["source"] == "system")}
     return rows
 
@@ -66,8 +78,24 @@ def main(paths):
         print("   lỗi / hết giờ   : %d / %d;  lỗi gateway đã gặp: %d" % (
             sum(bool(r["error"]) for r in rows.values()), sum(r["early"] for r in rows.values()), sum(r["gateway"] for r in rows.values())))
         print("   token mỗi task  : %d;  lượt gọi mỗi task: %.1f" % (sum(use.values()) / n, sum(r["calls"] for r in rows.values()) / n))
+        print("   thời gian mỗi task: %.0f giây" % (sum(r["secs"] for r in rows.values()) / n))
+        timed = [r["time"] for r in rows.values() if r["time"]]
+        if timed:
+            print("   trong đó        : chờ hạn mức %.0f giây, chờ model %.0f giây mỗi task (cộng cả các lượt gọi song song); model quá giờ %d lần" % (
+                sum(t["cho_han_muc"] for t in timed) / len(timed), sum(t["goi_model"] for t in timed) / len(timed), sum(t["qua_gio"] for t in timed)))
         print("   token theo model: " + ", ".join("%s %d" % x for x in use.most_common()))
         print("   tốn nhất        : " + ", ".join("%s %d" % (k, r["tokens"]) for k, r in sorted(rows.items(), key=lambda x: -x[1]["tokens"])[:5]))
+        kinds = collections.defaultdict(list)
+        for k, r in rows.items():
+            kinds[k.rsplit(".s", 1)[0]].append(r)
+        print("   %-34s %5s %6s %8s %6s  %s" % ("nhóm task", "số", "lượt", "token", "giây", "dấu hiệu xấu"))
+        for k, rs in sorted(kinds.items(), key=lambda x: -sum(r["tokens"] for r in x[1]) / len(x[1])):
+            m = len(rs)
+            signs = ["%s %d" % (name, c) for name, c in (("hết giờ", sum(r["early"] for r in rs)), ("lỗi", sum(bool(r["error"]) for r in rs)),
+                                                        ("không có tệp kết quả", sum(not r["out"] for r in rs)),
+                                                        ("trên 25 lượt", sum(r["calls"] > 25 for r in rs))) if c]
+            print("   %-34s %5d %6.1f %8d %6.0f  %s" % (k, m, sum(r["calls"] for r in rs) / m, sum(r["tokens"] for r in rs) / m,
+                                                      sum(r["secs"] for r in rs) / m, ", ".join(signs) or "-"))
     if len(jobs) > 1:
         common = sorted(set.intersection(*(set(j) for j in jobs)))
         full = [t for t in common if all(j[t]["reward"] == 1 for j in jobs)]

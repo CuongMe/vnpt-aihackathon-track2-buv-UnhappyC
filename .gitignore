@@ -4,3 +4,5 @@
 jobs/
 __pycache__/
 *.zip
+ket_qua_*.txt
+chat_luong_*.md

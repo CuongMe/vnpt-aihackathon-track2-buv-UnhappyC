@@ -8,8 +8,8 @@ from datetime import datetime, timezone
 import openai
 from openai import AsyncOpenAI
 
-# Tỉ lệ 6:5:4 (mục 3.8). Chỉ áp sau khi gateway trả 429 dù tổng token còn dư.
-MODEL_TPM = {"v-flash": 80000, "v-swift": 66700, "v-pro": 53300}
+# Khi dùng cả ba model, token mỗi phút chia theo tỉ lệ 6:5:4 (mục 3.8). Hết phần của model này thì chuyển việc sang model còn phần.
+SHARE = {"v-flash": 6 / 15, "v-swift": 5 / 15, "v-pro": 4 / 15}
 WINDOW = 60.0
 
 
@@ -27,7 +27,6 @@ class Gate:
         self.rpm, self.tpm = rpm, tpm
         self.log = deque()            # [thời điểm, model, token]
         self.blocked = {}             # model -> thời điểm được gọi lại
-        self.per_model = False
 
     def _trim(self, now):
         while self.log and now - self.log[0][0] >= WINDOW:
@@ -43,8 +42,8 @@ class Gate:
         if len(self.log) >= self.rpm:
             waits.append(self.log[len(self.log) - self.rpm][0] + WINDOW - now)
         caps = [(None, self.tpm)]
-        if self.per_model and model in MODEL_TPM:
-            caps.append((model, MODEL_TPM[model]))
+        if model in SHARE:
+            caps.append((model, self.tpm * SHARE[model]))
         for who, cap in caps:
             over = self.used(who) + tokens - cap
             for t, m, n in self.log:
@@ -61,9 +60,6 @@ class Gate:
         return entry
 
     def hit_429(self, model, retry_after=None):
-        self._trim(time.monotonic())
-        if self.used() < 0.8 * self.tpm and len(self.log) < self.rpm:
-            self.per_model = True
         self.blocked[model] = time.monotonic() + (retry_after or 61 - time.time() % 60)
 
 
@@ -96,6 +92,7 @@ class LLM:
         self.gate = gate_for(api_key, cfg.rpm, cfg.tpm)
         self.dead = set()
         self.usage = {}
+        self.spent = {"cho_han_muc": 0.0, "goi_model": 0.0, "qua_gio": 0}     # giây chờ hạn mức, giây chờ model, số lần model quá giờ
         self.on_error = None          # hàm nhận một dict cho mỗi lỗi gateway (mục 4.4)
 
     def left(self):
@@ -120,17 +117,17 @@ class LLM:
                            "http": getattr(e, "status_code", None), "type": type(e).__name__, "error": message_of(e)[:500],
                            "id": body.get("id") or getattr(e, "request_id", None)})
 
-    def params(self, short, thinking, plain):
+    def params(self, short, thinking, plain, exact=False):
         think = thinking and not plain
-        p = {} if plain else {"temperature": 1.0 if think else 0.7, "top_p": 0.95 if think else 0.8}
+        p = {} if plain else {"temperature": 1.0 if think else 0.1 if exact else 0.7, "top_p": 0.95 if think else 0.8}
         if think and short == "v-pro":
             p["reasoning_effort"] = self.cfg.effort
         elif think:
             p["extra_body"] = {"chat_template_kwargs": {"enable_thinking": True}}
         return p
 
-    async def chat(self, messages, *, model, est, tools=None, force_tool=False, thinking=True, max_tokens=None):
-        """Trả về (response, tên ngắn của model). Lỗi gateway kéo dài được ném lại đúng lớp của SDK."""
+    async def chat(self, messages, *, model, est, tools=None, force_tool=False, thinking=True, max_tokens=None, exact=False):
+        """Trả về (response, tên ngắn của model). exact: việc chép lại, cần ít dao động. Lỗi gateway kéo dài được ném lại đúng lớp của SDK."""
         short, plain, fails, last = self.pick(model), False, 0, None
         max_tokens = max_tokens or self.cfg.max_tokens
         while True:
@@ -145,19 +142,23 @@ class LLM:
                     raise last
                 raise OutOfTime()
             if wait:
+                self.spent["cho_han_muc"] += min(wait, 5) + 0.05
                 await asyncio.sleep(min(wait, 5) + 0.05)
                 continue
             entry = self.gate.take(short, need)
             kw = dict(model=self.models[short], messages=messages, max_tokens=max_tokens, stream=False,
-                      timeout=min(self.cfg.call_timeout, max(5, self.left() - 3)), **self.params(short, thinking, plain))
+                      timeout=min(self.cfg.call_timeout, max(5, self.left() - 3)), **self.params(short, thinking, plain, exact))
             if tools:
                 kw.update(tools=tools, tool_choice="required" if force_tool else "auto")
+            begin = time.monotonic()
             try:
                 try:
                     r = await self.client.chat.completions.create(**kw)
                 except openai.APIError as e:
                     self.note(short, e)
                     raise
+                finally:
+                    self.spent["goi_model"] += time.monotonic() - begin
                 if not r.choices:
                     raise ValueError("phản hồi không có choices")
                 if r.usage:
@@ -204,6 +205,9 @@ class LLM:
                     continue
             except openai.APITimeoutError as e:
                 last = openai.APIConnectionError(message="hết thời gian chờ", request=e.request)
+                # gửi lại y hệt thì rất dễ lại quá giờ: lần sau bỏ suy luận và viết ngắn hơn
+                self.spent["qua_gio"] += 1
+                thinking, max_tokens = False, min(max_tokens, 4096)
             except openai.APIConnectionError as e:
                 last = e
             except (openai.APIError, ValueError) as e:
