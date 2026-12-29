@@ -1,0 +1,52 @@
+{
+ "smoke": [
+  "d2.tra-nhieu-ma.s0004",
+  "d6.hoan-tien.s0101",
+  "d1.duyet-phieu-chi-gui.s0104"
+ ],
+ "A": [
+  "d1.tra-cuu-doanh-so.s0001",
+  "d2.tra-nhieu-ma.s0004",
+  "d3.chuyen-du-lieu-cu.s0004",
+  "d4.tong-tien-hoa-don.s0008",
+  "d5.xep-lich-phong-van.s0001",
+  "d6.huy-doi-don.s0002"
+ ],
+ "B": [
+  "d2.cong-theo-thang.s0100",
+  "d2.max-theo-nhom.s0100",
+  "d2.bang-cong-luong.s0100",
+  "d2.duyet-thanh-toan-ncc.s0100",
+  "d4.trich-cong-van.s0100",
+  "d6.hoan-tien.s0101",
+  "d6.hoan-tien.s0106",
+  "d1.nhap-kho-theo-giao-hang.s0105",
+  "d1.cap-nhat-gia-hang-loat.s0103",
+  "d6.cong-tac-phi.s0100",
+  "d2.duyet-chi-quy.s0100",
+  "d1.duyet-phieu-chi-gui.s0104"
+ ],
+ "H": [
+  "d2.cong-theo-thang.s0101",
+  "d2.max-theo-nhom.s0101",
+  "d2.bang-cong-luong.s0101",
+  "d2.duyet-thanh-toan-ncc.s0101",
+  "d4.trich-cong-van.s0101",
+  "d6.hoan-tien.s0105",
+  "d6.hoan-tien.s0115",
+  "d1.nhap-kho-theo-giao-hang.s0111",
+  "d1.cap-nhat-gia-hang-loat.s0100",
+  "d6.cong-tac-phi.s0101",
+  "d2.duyet-chi-quy.s0101",
+  "d1.duyet-phieu-chi-gui.s0105"
+ ],
+ "K": [
+  "d2.bang-cong-luong.s0101",
+  "d2.cong-theo-thang.s0100",
+  "d2.max-theo-nhom.s0101",
+  "d6.hoan-tien.s0106",
+  "d6.cong-tac-phi.s0101",
+  "d2.duyet-chi-quy.s0101",
+  "d1.duyet-phieu-chi-gui.s0105"
+ ]
+}
