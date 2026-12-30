@@ -63,14 +63,14 @@ class Harbor(unittest.TestCase):
         """Đề màn hình: chụp được ảnh qua môi trường thật của Harbor."""
         trials, folders, fake = self.job("d1.duyet-phieu-chi-gui.s0104", play(say("gui_action", actions=[]), say("gui_action", actions=[{"type": "wait", "seconds": 1}])))
         self.assertEqual(trials[0]["crash"], "")
-        self.assertEqual(len(list((folders[0] / "agent/screens").glob("*.png"))), 2)
+        self.assertEqual(len(list((folders[0] / "agent/screens").glob("*.png"))), 3)  # ảnh thứ ba do finish tự chụp để soát lần cuối
         self.assertIn("data:image/png;base64", json.dumps(fake.requests[1]))
 
-    def test_gateway_down_is_retried_by_harbor(self):
-        """Vòng 1, gateway hỏng hẳn: lỗi gốc nổi lên đúng tên lớp để Harbor chạy lại; lượt sau gateway sống lại thì xong bình thường."""
+    def test_gateway_outage_is_waited_out(self):
+        """Cả ba model lỗi một lúc rồi sống lại: harness tự chờ và làm xong trong cùng lượt, Harbor không phải chạy lại."""
         trials, folders, _ = self.job("d2.tra-nhieu-ma.s0004", BROKEN * 9 + play(say("run_code", code=LOOKUP)), agent_kwargs=["round=1"])
         self.assertEqual([(t["right"], t["crash"]) for t in trials], [(True, "")], trials)
-        self.assertEqual(json.loads((folders[0].parent / "result.json").read_text(encoding="utf-8"))["stats"]["n_retries"], 1)
+        self.assertEqual(json.loads((folders[0].parent / "result.json").read_text(encoding="utf-8"))["stats"].get("n_retries", 0), 0)
 
     @unittest.skipUnless(os.environ.get("SWEEP"), "đặt SWEEP=1 để quét cả 100 đề public, khoảng 15 phút")
     def test_sweep(self):

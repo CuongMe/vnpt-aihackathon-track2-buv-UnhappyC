@@ -2,7 +2,7 @@
 
 Model nạp trong run_code bằng: from helpers import *
 """
-import collections, contextlib, io, json, mimetypes, re, subprocess, sys, time, unicodedata, urllib.error, urllib.parse, urllib.request
+import collections, contextlib, hashlib, io, json, mimetypes, re, subprocess, sys, time, unicodedata, urllib.error, urllib.parse, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from html.parser import HTMLParser
 from pathlib import Path
@@ -12,9 +12,11 @@ WORK, SESSION, GUI_TOKEN = Path("/tmp/work"), Path("/app/.session"), Path("/app/
 MAX_PAGES, MAX_MAP, THREADS = 500, 40, 8
 SHORT_LIST, INLINE_CHARS = 30, 4_000  # danh sách tối đa 30 dòng thì mở hết từng trang; nội dung quá 4.000 ký tự thì cất vào tệp
 PAGE_WORDS = re.compile(r"^(sau|tiếp|tiep|next|trang sau|›|»|>|>>|\d+)$", re.I)
+LOGOUT = re.compile(r"logout|dang-xuat|thoat", re.I)
+CONFIRM_LINK = re.compile(r"^(/[\w-]*\d[\w-]*)?/((xac[-_]?nhan|confirm)([-_]\w+)*|luu|save|ghi|dong-y|commit|submit|hoan-(tat|thanh)|tiep-tuc|thuc-hien|(buoc|step)-?\d)/?$", re.I)  # đuôi địa chỉ của bước xác nhận; đuôi khác (duyet, in, mo-lai) là việc kế tiếp, không tự bấm
 RISKY_LINK = re.compile(r"(^|[/_?=&-])(logout|dang-xuat|thoat|delete|xoa|huy|cancel)($|[/_?=&-])", re.I)  # có biên từ, để không chặn nhầm khuyen-mai
 NEW_ROW = re.compile(r"^(\+|(thêm )?(dòng|dữ liệu|bản ghi) mới|thêm (mới|dòng))$", re.I)  # dòng trống để nhập liệu ở cuối bảng ERP
-IS_FILE = re.compile(r"\.(pdf|png|jpe?g|xlsx?|docx?|csv|txt|zip|eml|json)($|[?#])", re.I)
+IS_FILE = re.compile(r"\.(pdf|png|jpe?g|xlsx?|docx?|csv|txt|zip|tar|t?gz|eml|json|xml)($|[?#])", re.I)
 
 
 # ---------------------------------------------------------------- số, ngày, chữ
@@ -102,6 +104,8 @@ class PageParser(HTMLParser):
     """Tách một trang thành chữ, trường 'nhãn: giá trị', bảng, form, liên kết. Không dựa vào giao diện cụ thể nào."""
     BLOCK = {"p", "div", "li", "h1", "h2", "h3", "h4", "br", "tr", "dt", "dd", "form", "section", "ul", "ol", "dl", "blockquote", "pre", "table", "main", "article", "footer"}
     HIDDEN, MENU = {"script", "style", "noscript", "template"}, {"nav", "aside", "header"}
+    LOOSE, NEST = {"p", "li", "dt", "dd", "tr", "td", "th"}, {"table", "ul", "ol", "dl"}  # thẻ hay bị bỏ thẻ đóng, và thẻ cho phép chúng lồng nhau
+    LINE = re.compile(r"text-decoration[^;]*line-through", re.I)
 
     def __init__(self, url: str):
         super().__init__(convert_charrefs=True)
@@ -109,6 +113,8 @@ class PageParser(HTMLParser):
         self.lines, self.fields, self.tables, self.forms, self.links, self.scripts = [], {}, [], [], [], []
         self.buf, self.hidden, self.menu = [], 0, 0
         self.stack, self.row, self.cell, self.form, self.select, self.sink, self.link, self.term, self.hints = [], None, None, None, None, None, None, None, []
+        self.hold = {}  # thuộc tính của button, textarea đang mở; trang có thẻ đóng thừa thì vẫn đọc được
+        self.struck, self.strike_css = [], set()  # các thẻ đang mở kể từ thẻ bị gạch ngang; lớp CSS có gạch ngang
 
     def absolute(self, href: str) -> str: return urllib.parse.urljoin(self.url, href)
     def out(self) -> list: return self.cell["text"] if self.cell else self.buf
@@ -117,6 +123,21 @@ class PageParser(HTMLParser):
         line, self.buf = squeeze(self.buf), []
         if line and not self.menu: self.lines.append(line)
         return line
+
+    def strike(self, tag: str, a: dict):
+        """Theo dõi vùng chữ bị gạch ngang: thẻ s, del, strike, kiểu viết trong thẻ, hoặc lớp CSS khai trong trang."""
+        if tag in self.LOOSE and tag in self.struck and not self.NEST & {*self.struck[(at := self.struck.index(tag)):]}: del self.struck[at:]
+        if self.struck or tag in ("s", "del", "strike") or self.LINE.search(a.get("style", "")) or self.strike_css & {*a.get("class", "").split()}: self.struck.append(tag)
+
+    def read_css(self, css: str):
+        """Nhớ các lớp có gạch ngang; chỉ nhận bộ chọn đơn giản (.huy, tr.huy, .huy td) để không đánh dấu nhầm chỗ khác."""
+        for rule in re.sub(r"/\*.*?\*/", "", css, flags=re.S).split("}"):
+            names, _, body = rule.rpartition("{")
+            if self.LINE.search(body): self.strike_css |= {m.group(1) for name in names.rpartition("{")[2].split(",") if (m := re.fullmatch(r"\s*\w*\.([\w-]+)(?:\s+(?:td|th|\*))?\s*", name))}
+
+    def add_button(self, text: str, a: dict):
+        """Nút của form; nút có formaction thì gửi tới địa chỉ khác với form."""
+        if self.form is not None: self.form["buttons"].append(text + (f" [{a['name']}={a.get('value', '')}]" if a.get("name") else "") + (f" [gửi tới {self.absolute(a['formaction'])}]" if a.get("formaction") else ""))
 
     def add_field(self, name: str, value: str, kind: str, options=None):
         """Ghi một ô nhập vào form đang mở và vào ô bảng chứa nó."""
@@ -131,6 +152,7 @@ class PageParser(HTMLParser):
             self.hidden += 1
             if a.get("src"): self.scripts.append(self.absolute(a["src"]))
             return
+        self.strike(tag, a)
         if tag in self.MENU: self.flush(); self.menu += 1
         if tag in self.BLOCK and not self.cell: self.flush()
         if tag == "title": self.sink = []
@@ -141,8 +163,7 @@ class PageParser(HTMLParser):
         elif tag == "form": self.form = {"method": (a.get("method") or "get").upper(), "action": self.absolute(a.get("action") or self.url), "fields": {}, "buttons": []}; self.forms.append(self.form)
         elif tag == "input":
             kind, checked = a.get("type", "text"), "checked" in a
-            if kind in ("submit", "button"):
-                if self.form is not None: self.form["buttons"].append(a.get("value", ""))
+            if kind in ("submit", "button"): self.add_button(a.get("value", ""), a)
             elif kind not in ("checkbox", "radio") or checked or a.get("name") not in (self.form or {"fields": {}})["fields"]:
                 self.add_field(a.get("name", ""), a.get("value", "") if kind not in ("checkbox", "radio") or checked else "", kind)
         elif tag == "select": self.select = {"name": a.get("name", ""), "title": a.get("title", ""), "options": []}
@@ -155,10 +176,14 @@ class PageParser(HTMLParser):
         if tag not in ("input", "br", "img", "hr", "meta", "link"): self.handle_endtag(tag)
 
     def handle_data(self, data):
-        if self.hidden: return
+        if self.hidden:
+            if self.LINE.search(data): self.read_css(data)
+            return
         if self.sink is not None: self.sink.append(data); return
         if self.link is not None: self.link["text"].append(data)
-        self.out().append(data)
+        out = self.out()
+        if self.struck and out and out[-1].startswith("[GẠCH: "): out[-1] = f"{out[-1][:-1]}{data}]"  # cùng một chỗ gạch, chỉ bị thẻ con cắt ra
+        else: out.append(f"[GẠCH: {data}]" if self.struck and data.strip() else data)
 
     def close_option(self): self.sink = None
 
@@ -175,6 +200,9 @@ class PageParser(HTMLParser):
         if len(row) == 2 and row[0]["tag"] == "th": self.fields.setdefault(texts[0].rstrip(":"), texts[1])
         names = table["columns"] + [f"cột {i + 1}" for i in range(len(table["columns"]), len(row))]
         record = dict(zip(names, texts))
+        if struck := [n for n, t in record.items() if re.fullmatch(r"\[GẠCH: [^\[]*\]", t)]:  # ô gạch cả thì giữ nguyên giá trị để code còn so và lọc được, tên cột bị gạch ghi riêng
+            record |= {n: record[n][7:-1] for n in struck}
+            record["GẠCH"] = ", ".join(struck) if any(t for n, t in record.items() if n not in struck) else "cả dòng"
         urls, inputs = [u for c in row for u in c["urls"]], {n: c["inputs"][0] for n, c in zip(names, row) if c["inputs"]}
         if inputs and not urls and NEW_ROW.match(texts[0]): return  # không phải dữ liệu; các ô của nó vẫn nằm trong form
         if urls: record["_url"] = urls[0]
@@ -184,6 +212,7 @@ class PageParser(HTMLParser):
 
     def handle_endtag(self, tag):
         if tag in self.HIDDEN: self.hidden = max(0, self.hidden - 1); return
+        if self.struck: del self.struck[max((i for i, t in enumerate(self.struck) if t == tag), default=0):]  # thẻ đóng của thẻ bao ngoài thì vùng gạch cũng hết
         if tag == "title": self.title, self.sink = squeeze(self.sink or []), None
         elif tag in ("h1", "h2", "h3", "h4"): self.heading = self.flush() or self.heading
         elif tag == "caption" and self.stack: self.stack[-1]["caption"] = squeeze(self.buf); self.buf = []
@@ -212,7 +241,7 @@ class PageParser(HTMLParser):
         elif tag == "textarea": text, self.sink = "".join(self.sink or []), None; self.add_field(self.hold.get("name", ""), text, "textarea")
         elif tag == "button":
             text, self.sink = squeeze(self.sink or []), None
-            if self.form is not None: self.form["buttons"].append(text + (f" [{self.hold['name']}={self.hold.get('value', '')}]" if self.hold.get("name") else ""))
+            self.add_button(text, self.hold)
         elif tag == "form": self.flush(); self.form = None
         elif self.hints and self.hints[-1][0] == tag:
             hint = self.hints.pop()[1]
@@ -225,7 +254,7 @@ class PageParser(HTMLParser):
         for line in self.lines:  # 'Trạng thái: Đã giao · Ngày giao: 2026-09-30' cũng thành trường
             for part in re.split(r"\s+[·|]\s+", line):
                 key, colon, value = part.partition(":")
-                if colon and 0 < len(key) <= 40 and not re.search(r"^http|\d$", key): self.fields.setdefault(key.strip(), value.strip())
+                if colon and 0 < len(key) <= 40 and not re.search(r"^http|\d$|\[GẠCH", key): self.fields.setdefault(key.strip(), value.strip())
         return {"title": self.title, "text": self.lines, "fields": self.fields, "tables": self.tables, "forms": self.forms, "links": self.links, "scripts": self.scripts}
 
 
@@ -236,21 +265,29 @@ def _file_name(url: str) -> str:
     return re.sub(r"[^\w.-]+", "_", urllib.parse.unquote(next((n for n in names if IS_FILE.search(n)), "_".join(names)))) or "tep"
 
 
+SAVED: dict[str, str] = {}  # tệp đã lưu trong lần chạy này -> địa chỉ của nó
+
+
 def fetch_page(url: str) -> dict:
     """GET một địa chỉ. HTML -> title/text/fields/tables/forms/links; JSON -> json; tệp -> lưu về, trả 'file' để đọc bằng read_document."""
     res = request(url)
-    page = {"url": res["url"], "status": res["status"]}
+    page, name = {"url": res["url"], "status": res["status"]}, _file_name(res["url"])
+    target = WORK / "files" / (name if IS_FILE.search(name) else name + (mimetypes.guess_extension(res["type"]) or ""))
+    if SAVED.setdefault(str(target), res["url"]) != res["url"]: target = target.with_stem(f"{target.stem}-{hashlib.md5(res['url'].encode()).hexdigest()[:6]}")  # /1/cv.pdf và /2/cv.pdf tải cùng lúc: tệp sau không được đè tệp trước
+    if res["status"] == 200 and IS_FILE.search(name) and "html" not in res["type"]: page["file"] = _save(target, res["body"])  # csv, xml, json đính kèm: vừa trả nội dung, vừa để read_document mở được
     if "json" in res["type"]: return {**page, "json": json.loads(res["body"].decode("utf-8", "replace") or "null")}
     if res["type"] in ("text/html", "application/xhtml+xml"):
         parser = PageParser(res["url"])
         parser.feed(res["body"].decode("utf-8", "replace"))
         return {**page, **parser.result()}
     if res["type"].startswith("text/") or "javascript" in res["type"]: return {**page, "text": res["body"].decode("utf-8", "replace").splitlines()}
-    name = _file_name(res["url"])
-    target = WORK / "files" / (name if IS_FILE.search(name) else name + (mimetypes.guess_extension(res["type"]) or ""))
+    return {**page, "file": _save(target, res["body"]), "type": res["type"]}
+
+
+def _save(target: Path, body: bytes) -> str:
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(res["body"])
-    return {**page, "file": str(target), "type": res["type"]}
+    target.write_bytes(body)
+    return str(target)
 
 
 # ---------------------------------------------------------------- gom bảng nhiều trang
@@ -293,10 +330,15 @@ def _rows_json(url: str, data) -> list[dict]:
 def _detail(row: dict, url: str) -> dict:
     """Mở trang chi tiết của một dòng, gắn kết quả vào khóa _detail."""
     page = fetch_page(url)
-    if "json" in page: return {**row, "_detail": page["json"]}
-    if "tables" not in page: return {**row, "_detail": {k: page[k] for k in ("file", "text", "status") if k in page}}
+    bad = {"lỗi HTTP": page["status"]} if page["status"] != 200 else {}  # khóa riêng, vì bản ghi JSON có thể tự có khóa status, text
+    if "json" in page: return {**row, "_detail": {**bad, "json": page["json"]} if bad else page["json"]}
+    if "tables" not in page: return {**row, "_detail": {**bad, **{k: page[k] for k in ("file", "text", "status") if k in page}}}
     files = [link["url"].split("#")[0] for link in page["links"] if IS_FILE.search(link["url"])]
-    return {**row, "_detail": {"fields": page["fields"], "tables": {t["caption"] or f"bảng {i + 1}": t["rows"] for i, t in enumerate(page["tables"])}, "text": page["text"], **({"files": files} if files else {})}}
+    tables: dict[str, list] = {}
+    for i, t in enumerate(sorted(page["tables"], key=lambda t: not t["columns"]), 1):  # nhiều bảng chung một tiêu đề: bảng dữ liệu giữ tên, bảng sau thêm số
+        name = t["caption"] or f"bảng {i}"
+        tables[name if name not in tables else f"{name} ({i})"] = t["rows"]
+    return {**row, "_detail": {"fields": page["fields"], "tables": tables, "text": page["text"], **bad, **({"files": files} if files else {})}}
 
 
 def _row_url(url: str, row) -> str:
@@ -350,8 +392,10 @@ def collect_table(url: str, detail: bool = False, caption: str = "", save: str =
     else: raise ValueError(f"{url} không phải trang có bảng: {list(page)}")
     if detail:
         with ThreadPoolExecutor(THREADS) as pool: rows = list(pool.map(lambda pair: _detail(*pair) if pair[1] else pair[0], zip(rows, links)))
+        if bad := [u for r, u in zip(rows, links) if u and isinstance(r["_detail"], dict) and "lỗi HTTP" in r["_detail"]]: print(f"CẢNH BÁO: {len(bad)} trang chi tiết không mở được, dữ liệu của chúng đang trống: {bad[:5]}")
     name = save or re.sub(r"\W+", "_", urllib.parse.urlsplit(url).path + "_" + urllib.parse.urlsplit(url).query).strip("_") or "bang"
     print(f"{len(rows)} dòng từ {url}, đã lưu {save_json(rows, name)}; cột: {list(rows[0]) if rows and isinstance(rows[0], dict) else []}")
+    if struck := sum(isinstance(r, dict) and "GẠCH" in r for r in rows): print(f"CHÚ Ý: {struck} dòng có chữ bị gạch ngang, tên cột bị gạch nằm ở khóa 'GẠCH' của dòng đó")
     for column in rows[0] if rows and isinstance(rows[0], dict) else ():
         if text := note_values(column, (r.get(column) for r in rows)): print(text)
     return rows
@@ -372,16 +416,19 @@ def load_json(name: str): return json.loads((WORK / f"{name.removesuffix('.json'
 
 # ---------------------------------------------------------------- in gọn
 
+def _stem(name: str) -> str: return re.sub(r"\[[^\]]*\d[^\]]*\]", "[…]", name)  # GB[SP-1] gộp được; MOI[MA_KH] là tên cột nên giữ
+
+
 def _form_text(form: dict) -> str:
     """Một dòng mô tả form; nhóm các ô cùng kiểu tên GN[...] lại làm một."""
-    stems = {name: re.sub(r"\[.*\]", "[…]", name) for name in form["fields"]}
+    stems = {name: _stem(name) for name in form["fields"]}
     shown, groups, total = [], {}, collections.Counter(stems.values())
     for name, f in form["fields"].items():
         stem = stems[name]
         groups[stem] = groups.get(stem, 0) + 1
         if groups[stem] > 6 or (groups[stem] > 1 and total[stem] > 6): continue
         options = f.get("options")
-        shown.append(f"{name}" + (f" ({f['label']})" if f.get("label") else "") + (f"={f['value'][:40]!r}" if f["value"] else "") + (f" chọn {options[:12]}" if options else ""))
+        shown.append(f"{name}" + (f" ({f['label']})" if f.get("label") else "") + (f"={f['value'][:40]!r}" if f["value"] else "") + (f" chọn {options[:12]}" + (f" … còn {len(options) - 12}" if len(options) > 12 else "") if options else ""))
     extra = [f"{k} ×{n}" for k, n in total.items() if n > 6]
     return f"{form['method']} {form['action']} | {'; '.join(shown + extra)} | nút {form['buttons']}"
 
@@ -391,11 +438,14 @@ def show(page, rows: int = 5) -> None:
     if isinstance(page, list): print(f"{len(page)} dòng"); [print(json.dumps(r, ensure_ascii=False)[:600]) for r in page[:rows]]; return
     print(f"{page.get('url')} [{page.get('status')}] {page.get('title', '')}")
     if "json" in page: print(json.dumps(page["json"], ensure_ascii=False)[:2500]); return
-    if "file" in page: print(f"tệp {page['type']}: {page['file']} (đọc bằng read_document)"); return
+    if "file" in page and "text" not in page: print(f"tệp {page['type']}: {page['file']} (đọc bằng read_document)"); return
     print("\n".join(page.get("text", []))[:2500])
     for t in page.get("tables", []):
         print(f"BẢNG {t['caption']!r}: {len(t['rows'])} dòng, cột {t['columns']}")
         for r in t["rows"][:rows]: print("  ", json.dumps(r, ensure_ascii=False)[:500])
+    here = str(page.get("url") or "").split("?")[0]  # nút của chính bản ghi này (…/DH-1/huy) in trước, vì dòng bị cắt ở 900 ký tự
+    links = dict.fromkeys(f"{link['text']} -> {link['url']}" for link in sorted(page.get("links", []), key=lambda link: not link["url"].startswith(here)) if not link["cell"] and not link["menu"] and not PAGE_WORDS.match(link["text"]))
+    if links: print("LIÊN KẾT", "; ".join(links)[:900])
     for f in page.get("forms", []): print("FORM", _form_text(f))
     files = [link["url"] for link in page.get("links", []) if IS_FILE.search(link["url"])]
     if files: print("TỆP", files[:20])
@@ -405,9 +455,8 @@ def parse_html(path: str, base: str) -> dict:
     """Code của model in HTML thô ra tệp: tách thành chữ, bảng, form, liên kết rồi in gọn như show()."""
     parser = PageParser(base); parser.feed(Path(path).read_text(encoding="utf-8", errors="replace"))
     page = {"url": path, "status": "đã tách", **parser.result()}
-    links = list(dict.fromkeys(f"{link['text']} -> {link['url']}" for link in page["links"] if not link["cell"] and not link["menu"]))[:25]
     with contextlib.redirect_stdout(io.StringIO()) as out: show(page, 20)
-    return {"text": out.getvalue() + ("LIÊN KẾT " + "; ".join(links) if links else "")}
+    return {"text": out.getvalue()}
 
 
 # ---------------------------------------------------------------- bản đồ trang
@@ -428,7 +477,8 @@ def _brief(page: dict) -> str:
     """Nội dung một trang chi tiết trên một dòng: chữ, rồi các bảng dữ liệu (bảng không có tên cột là khung nhập liệu, bỏ)."""
     if "json" in page: return json.dumps({k: v for k, v in page["json"].items() if v not in (None, "", [])} if isinstance(page["json"], dict) else page["json"], ensure_ascii=False)
     rows = ["; ".join(f"{k}={v}" for k, v in r.items() if not k.startswith("_") and v) for t in page.get("tables", []) if t["columns"] for r in t["rows"]]
-    return " | ".join([*page.get("text", []), *rows])
+    pairs = [f"{k}: {r['cột 2']}" for t in page.get("tables", []) if not t["columns"] for r in t["rows"] if r.get("cột 2") and (k := r["cột 1"].rstrip(":")) in page["fields"]]  # hàng <th>nhãn</th><td>giá trị</td>; các kiểu nhãn khác đã nằm trong chữ
+    return " | ".join([*page.get("text", []), *pairs, *rows])
 
 
 def _contents(groups: dict[str, dict[str, dict]]) -> list[str]:
@@ -463,7 +513,7 @@ def _api_map(page: dict, files: dict, groups: dict) -> list[str]:
             rows = _rows_json(url, data)
             opened = _open_all(filter(None, (_row_url(url, r) for r in rows)))
             groups[path + "/{id}"] = {u: p for u, p in opened.items() if p["status"] == 200 and "json" in p} or {f"{url} dòng {i}": {"json": r} for i, r in enumerate(rows, 1)}
-            for name in re.findall(r'"([^"\\\s]+\.(?:pdf|png|jpe?g|xlsx?|docx?|csv|txt|zip))"', json.dumps([rows, [p["json"] for p in groups[path + "/{id}"].values()]], ensure_ascii=False), re.I):
+            for name in re.findall(r'"([^"\\\s]+\.(?:pdf|png|jpe?g|xlsx?|docx?|csv|txt|zip|tar|t?gz|eml|xml))"', json.dumps([rows, [p["json"] for p in groups[path + "/{id}"].values()]], ensure_ascii=False), re.I):
                 if folder or "/" in name: files.setdefault(urllib.parse.urljoin(page["url"], name if "/" in name else folder + urllib.parse.quote(name)))
         for i, line in enumerate(lines):
             call = re.search(r"api\([`\"'](/api/[^`\"']+)[`\"'],", line)
@@ -495,6 +545,7 @@ def site_map(*starts: str) -> str:
     """Đi một vòng các trang (chỉ GET), in: tiêu đề, bảng, cột, số dòng, form ghi, tệp đính kèm. Mỗi loại trang mở 2 trang mẫu; danh sách ngắn (như hộp thư) thì mở hết, kèm nội dung."""
     queue, queued, printed, out, forms = list(starts), {}, set(), [], set()
     seen, opened, files, groups = set(queue), {}, {}, {}  # files: địa chỉ -> None, giữ thứ tự gặp
+    risky = {}  # loại trang -> một địa chỉ mẫu
     short, long = {}, set()  # loại trang chi tiết -> các địa chỉ, và loại thuộc danh sách dài (có phân trang hoặc quá nhiều dòng)
     while queue and len(opened) < MAX_MAP:
         url = queue.pop(0)
@@ -506,9 +557,14 @@ def site_map(*starts: str) -> str:
             printed.add(pattern)
             out.append(f"# {url} [{page['status']}] {page['title']}" + (f" | trường: {list(page['fields'])[:14]}" if page["fields"] else ""))
             out += [f"  bảng {t['caption']!r}: {len(t['rows'])} dòng/trang, cột {t['columns']}" for t in page["tables"]]
+        kinds = set()  # trên một trang, form cùng địa chỉ, cùng ô, cùng nút mà chỉ khác giá trị ô ẩn là form của từng dòng: chỉ in một
         for f in page["forms"]:
-            key = f["method"] + _pattern(f["action"]) + str(sorted({re.sub(r"\[.*\]", "", n) for n in f["fields"]}))
+            kind = f["method"] + _pattern(f["action"]) + str(sorted({re.sub(r"\[.*\]", "", n) for n in f["fields"]})) + re.sub(r" \[[^\]]*\]", "", str(f["buttons"]))
+            if kind in kinds: continue
+            kinds.add(kind)
+            key = f["method"] + _pattern(f["action"]) + str(sorted({_stem(n) + (x["value"] if x["type"] == "hidden" and not re.search(r"\d", x["value"]) else "") for n, x in f["fields"].items()}))
             if f["method"] != "GET" and key not in forms: forms.add(key); out.append("  form " + _form_text(f)[:900])
+        risky.update({_pattern(link["url"]): link["url"] for link in page["links"] if RISKY_LINK.search(link["url"]) and not LOGOUT.search(link["url"])})
         targets, paged = _targets(page, url)
         files.update(dict.fromkeys(t for t in targets if IS_FILE.search(t)))
         targets = {t: kind for t, kind in targets.items() if not IS_FILE.search(t)}
@@ -526,6 +582,7 @@ def site_map(*starts: str) -> str:
     for url, page in more.items(): files.update(dict.fromkeys(t for t in (_targets(page, url)[0] if "links" in page else ()) if IS_FILE.search(t)))
     opened |= more
     groups |= {kind: pages for kind, urls in short.items() if (pages := {u: opened[u] for u in urls if "tables" in opened[u]})}
+    if risky: out.append(f"CHƯA MỞ vì có thể làm đổi dữ liệu: {', '.join(list(risky.values())[:8])}")
     if files: out.append(f"TỆP trên web ({len(files)}, đọc bằng read_document với chính địa chỉ này, cách nhau bằng dấu phẩy): " + ", ".join(list(files)[:40]))
     text = "\n".join(out + _contents(groups))
     save_text(text, "site_map.txt")
@@ -555,8 +612,13 @@ def send_requests(items: list[dict]) -> list[dict]:
             parser = PageParser(res["url"]); parser.feed(res["body"].decode("utf-8", "replace"))
             page = parser.result()
             message = " / ".join([page["title"], *page["text"][:4]])
-            step = _confirm_step(page, sent) if res["status"] == 200 and "json" not in item else None
-            pending = step is not None or bool(res["status"] == 200 and page["forms"] and re.search(r"xác nhận", " ".join([page["title"], *page["text"][:3]]), re.I))
+            asks = bool(res["status"] == 200 and page["forms"] and re.search(r"có chắc|chắc chắn muốn|(?<!đã )(?<!chờ )(?<!chưa )(?<!được )xác nhận", " ".join([page["title"], *page["text"][:3]]), re.I))  # "Đã xác nhận", "Chờ xác nhận" là trạng thái của phiếu
+            step = _confirm_step(page, sent) if res["status"] == 200 and "json" not in item and (sent or asks) else None
+            here = item["url"].split("?")[0]
+            path = step[0].split("?")[0] if step else here
+            known = path == here or path.startswith(here) and CONFIRM_LINK.search(path[len(here):]) or len(sent) > 1 and not RISKY_LINK.search(path)  # chép lại từ hai ô vừa gửi trở lên là đang hỏi lại, nút của việc kế tiếp thường chỉ mang mã phiếu
+            if not known and not (asks and sent): step = None  # nút khác trên trang kết quả (Mở lại, Hủy đơn), không phải bước xác nhận
+            pending = step is not None or asks
             if step is None: break
             (action, sent), confirmed = step, True
             res = request(action, sent)
@@ -592,12 +654,6 @@ def _gui_http(base: str, path: str, body=None) -> bytes:
     except urllib.error.HTTPError as err: raise RuntimeError(err.read().decode("utf-8", "replace")[:300]) from err
 
 
-def _window(base: str) -> str:
-    """Tên cửa sổ đang mở, để model biết thao tác vừa rồi dẫn tới đâu. Không lấy được thì bỏ qua."""
-    try: return json.loads(_gui_http(base, "/v1/status")).get("window") or "" if base else subprocess.run(["xdotool", "getwindowfocus", "getwindowname"], timeout=5, capture_output=True, text=True).stdout.strip()
-    except (RuntimeError, OSError, ValueError, subprocess.SubprocessError): return ""
-
-
 def gui(actions: list[dict], base: str = "") -> dict:
     """Thực hiện lần lượt các thao tác rồi chụp màn hình vào /tmp/work/screen.png. base rỗng là màn hình cục bộ (Xvfb)."""
     done, error = 0, ""
@@ -609,12 +665,12 @@ def gui(actions: list[dict], base: str = "") -> dict:
     screen = WORK / "screen.png"
     if base: screen.write_bytes(_gui_http(base, "/v1/screenshot"))
     else: time.sleep(0.4); subprocess.run(["import", "-window", "root", str(screen)], check=True, timeout=30, capture_output=True)
-    return {"done": done, "total": len(actions), "error": error, "title": _window(base)[:120]}
+    return {"done": done, "total": len(actions), "error": error}
 
 
-def fetch_file(url: str) -> dict: return {k: v for k, v in fetch_page(url).items() if k in ("file", "status")}
+def fetch_files(urls: list[str]) -> list[dict]: return [{k: v for k, v in fetch_page(url).items() if k in ("file", "status")} for url in urls]
 
 
 if __name__ == "__main__":  # harness gọi: python3 helpers.py <tên hàm> <tệp JSON chứa tham số>
-    command = {"send_requests": send_requests, "gui": gui, "fetch_file": fetch_file, "parse_html": parse_html, "site_map": lambda starts: {"text": site_map(*starts), "files": load_json("site_files")}}[sys.argv[1]]
+    command = {"send_requests": send_requests, "gui": gui, "fetch_files": fetch_files, "parse_html": parse_html, "site_map": lambda starts: {"text": site_map(*starts), "files": load_json("site_files")}}[sys.argv[1]]
     print(json.dumps(command(**json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))), ensure_ascii=False))

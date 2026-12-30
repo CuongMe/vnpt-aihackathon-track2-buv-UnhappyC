@@ -48,6 +48,7 @@ def clip(text: str, limit: int = config.RESULT_CHARS) -> str:
 
 RULE_TITLE = re.compile(r"quy (chế|định|ước|trình)|thể lệ|chính sách|nội quy", re.I)
 RULE_FILE = re.compile(r"quy_(che|dinh|uoc|trinh)|the_le|chinh_sach|noi_quy", re.I)
+AMENDS = re.compile(r"phu_luc|bo_sung|dieu_chinh|dinh_chinh|sua_doi", re.I)
 CLAUSE = re.compile(r"^\s*(?:Điều\s*\d+\s*[.:]?|\d{1,2}[.)])\s", re.M)
 CUT = "# … phần còn lại đã cắt khỏi lịch sử"  # dấu ở cuối code của lượt cũ
 HTML_TAG = re.compile(r"</(?:t[rdh]|table|div|form|li|a|p|h\d|option|select|span|button)>", re.I)
@@ -67,9 +68,9 @@ def _tool(name: str, description: str, properties: dict, required: list[str]) ->
 
 STR, INT = {"type": "string"}, {"type": "integer"}
 RUN_CODE = _tool("run_code", f"Chạy một đoạn Python 3.12 (hoặc bash) trong máy của đề, thư mục làm việc {WORK}. Đã nạp sẵn các hàm trợ giúp. In kết quả bằng print; dữ liệu dài thì lưu tệp ở {WORK} và chỉ in phần cần xem. Mỗi lần gọi là một tiến trình mới.", {"code": STR, "language": {"type": "string", "enum": ["python", "bash"]}}, ["code"])
-READ = _tool("read_document", "Đọc tài liệu: PDF, bản scan, ảnh, docx, xlsx. Tự nhận dạng bản scan, dấu ✓/✗, chữ gạch ngang. Nên gộp nhiều tệp một lần bằng mẫu *.", {"path": {"type": "string", "description": "Đường dẫn, mẫu có *, thư mục, hoặc địa chỉ tệp trên ứng dụng web; nhiều mục thì cách nhau bằng dấu phẩy"}, "pages": {"type": "string", "description": "Ví dụ 2-4,7. Bỏ trống là mọi trang"}, "region": {"type": "array", "items": {"type": "number"}, "description": "Phóng to một vùng [trái, trên, phải, dưới] theo tỉ lệ 0..1"}, "as_image": {"type": "boolean", "description": "true để tự xem ảnh trang (chữ ký, con dấu, chỗ nghi đọc sai)"}}, ["path"])
-POST = _tool("post_requests", "Cách DUY NHẤT để ghi vào ứng dụng web. Gửi lần lượt các yêu cầu trong một tệp JSON do run_code tạo, dừng ở lỗi đầu tiên. Lần gọi đầu chỉ cho xem trước để soát; gọi lại y nguyên để gửi thật.", {"requests_file": {"type": "string", "description": f"Tệp trong {WORK}: danh sách {{\"url\", \"data\": {{trường form}}}} hoặc {{\"url\", \"json\": {{...}}}}"}, "expected_count": {"type": "integer", "description": "Số yêu cầu bạn tính là phải gửi, tự đếm từ nghiệp vụ chứ không đọc từ tệp"}}, ["requests_file", "expected_count"])
-ACTION = {"type": "object", "additionalProperties": False, "required": ["type"], "properties": {"type": {"type": "string", "enum": ["click", "double_click", "drag", "type", "key", "scroll", "wait"]}, "mark": {"type": "integer", "description": "Số đỏ nền vàng nằm sát chữ cần bấm trên ảnh gần nhất, dùng thay cho x, y. Kèm riêng x: vẫn hàng của chữ đó nhưng ở cột x (ô nhập nằm bên phải nhãn)"}, "label": {"type": "string", "description": "Luôn kèm khi dùng mark: chữ định bấm, chép từ ảnh (ví dụ Duyệt phiếu, PC-4442). Harness đối chiếu với chữ của số đó trước khi bấm"}, "x": INT, "y": INT, "to_x": INT, "to_y": INT, "text": STR, "keys": {"type": "array", "items": STR, "description": "[\"ctrl\", \"s\"], [\"Tab\"], [\"Return\"]"}, "dy": {"type": "integer", "description": "-10..10, dương là cuộn xuống"}, "seconds": {"type": "number"}}}
+READ = _tool("read_document", "Đọc tài liệu: PDF, bản scan, ảnh, docx, xlsx; tệp nén (.zip, .tar.gz) thì liệt kê các tệp bên trong. Tự nhận dạng bản scan, dấu ✓/✗, chữ gạch ngang. Nên gộp nhiều tệp một lần bằng mẫu *.", {"path": {"type": "string", "description": "Đường dẫn, mẫu có *, thư mục, hoặc địa chỉ tệp trên ứng dụng web; nhiều mục thì cách nhau bằng dấu phẩy"}, "pages": {"type": "string", "description": "Ví dụ 2-4,7. Bỏ trống là mọi trang"}, "region": {"type": "array", "items": {"type": "number"}, "description": "Phóng to một vùng [trái, trên, phải, dưới] theo tỉ lệ 0..1"}, "as_image": {"type": "boolean", "description": "true để tự xem ảnh trang (chữ ký, con dấu, chỗ nghi đọc sai)"}}, ["path"])
+POST = _tool("post_requests", "Cách DUY NHẤT để ghi vào ứng dụng web. Gửi lần lượt các yêu cầu trong một tệp JSON do run_code tạo, dừng ở lỗi đầu tiên. Lần gọi đầu chỉ cho xem trước để soát; gọi lại y nguyên để gửi thật. Tệp đã hiện XEM TRƯỚC trong kết quả của run_code thì gọi là gửi thật.", {"requests_file": {"type": "string", "description": f"Tệp trong {WORK}: danh sách {{\"url\", \"data\": {{trường form}}}} hoặc {{\"url\", \"json\": {{...}}}}"}, "expected_count": {"type": "integer", "description": "Số yêu cầu bạn tính là phải gửi, tự đếm từ nghiệp vụ chứ không đọc từ tệp"}}, ["requests_file", "expected_count"])
+ACTION = {"type": "object", "additionalProperties": False, "required": ["type"], "properties": {"type": {"type": "string", "enum": ["click", "double_click", "drag", "type", "key", "scroll", "wait"]}, "mark": {"type": "integer", "description": "Số đỏ nền vàng nằm sát chữ cần bấm trên ảnh gần nhất, dùng thay cho x, y. Kèm riêng x: vẫn hàng của chữ đó nhưng ở cột x (ô nhập nằm bên phải nhãn)"}, "label": {"type": "string", "description": "Luôn kèm khi bấm, bằng mark hay bằng x, y: chữ định bấm, chép từ ảnh (ví dụ Lưu, HS-01). Harness đối chiếu với chữ của số đó trước khi bấm"}, "x": INT, "y": INT, "to_x": INT, "to_y": INT, "text": STR, "keys": {"type": "array", "items": STR, "description": "[\"ctrl\", \"s\"], [\"Tab\"], [\"Return\"]"}, "dy": {"type": "integer", "description": "-10..10, dương là cuộn xuống"}, "seconds": {"type": "number"}}}
 GUI = _tool("gui_action", "Thao tác lần lượt trên màn hình rồi nhận ảnh màn hình mới. Gộp được các bước chắc chắn (bấm ô, gõ, Tab, gõ). Nút không hoàn tác được (Lưu, Duyệt, Từ chối, Gửi, Đóng) phải là thao tác CUỐI của một lần gọi. Danh sách rỗng là chỉ chụp ảnh. x, y, to_x, to_y tính theo phần nghìn chiều rộng và chiều cao màn hình (0..1000), không phải điểm ảnh; chữ nào có số thì bấm bằng mark, chính xác hơn x, y.", {"actions": {"type": "array", "items": ACTION}, "region": {"type": "array", "items": {"type": "number"}, "description": "Bỏ trống là cả màn hình. [trái, trên, phải, dưới] theo phần nghìn màn hình (0..1000): chụp xong chỉ trả vùng này, phóng to để đọc chữ nhỏ, con dấu, chữ ký"}}, ["actions"])
 CALC = _tool("calculate", "Tính toán bằng Python thuần (math, datetime, decimal, re, json, collections, itertools), không đọc được tệp. In kết quả bằng print.", {"code": STR}, ["code"])
 WRITE = _tool("write_output", "Ghi một tệp kết quả vào /app/output.", {"filename": {"type": "string", "description": "Tên tệp, ví dụ answer.json"}, "content": STR}, ["filename", "content"])
@@ -97,7 +98,7 @@ def validate(args: dict, spec: dict) -> str:
 
 # ---------------------------------------------------------------- soát code
 
-CODE_VALUE = re.compile(r"[A-Za-z]\S*\d\S*|\S+@\S+")  # mã đơn, mã hàng, email; số tiền, ngày, câu chữ thì không khớp
+CODE_VALUE = re.compile(r"[A-Za-z]\S*\d\S*|[A-Z]+(?:-[A-Z0-9]+)+|\S+@\S+")  # mã đơn, mã hàng, email; số tiền, ngày, câu chữ thì không khớp
 INSTALLS = re.compile(r"\b(pip3?|apt|apt-get|conda|npm)\s+install\b")
 CALC_MODULES = {"math", "datetime", "decimal", "itertools", "collections", "json", "re", "fractions", "statistics", "calendar"}
 
@@ -125,7 +126,25 @@ def calc_error(code: str) -> str:
 def sent_text(item: dict) -> str: return json.dumps(item.get("json", item.get("data")), ensure_ascii=False)
 
 
+DECIDES = re.compile(r"(không |phê |xác nhận )?(duyệt|từ chối|đồng ý|không chi|xác nhận|gửi|lưu)\b", re.I)  # nút trên màn hình bấm rồi không hoàn tác được; "Chờ duyệt" là trạng thái nên không tính
+LABEL_LINE = re.compile(r"^[ \t]*([^\n:]{2,40}:[ \t]*\S.*)$", re.M)
+
+
+def draft_text(item: dict, room: int) -> str:
+    """Một yêu cầu trong bản xem trước. Dài quá phần của nó thì thư chỉ còn các dòng 'nhãn: giá trị', và luôn ghi rõ là đã rút gọn."""
+    text, data = sent_text(item), item.get("json", item.get("data"))
+    if len(text) > room and isinstance(data, dict): text = json.dumps({k: "(rút gọn) " + (" / ".join(LABEL_LINE.findall(v)) or v[:120]) if isinstance(v, str) and len(v) > 120 else v for k, v in data.items()}, ensure_ascii=False)
+    return text if len(text) <= room else f"{text[:room]}… (còn {len(text) - room} ký tự)"
+
+
 # ---------------------------------------------------------------- bộ chạy
+
+async def install(env) -> None:
+    """Tạo thư mục tạm, tải helpers.py, chốt chặn và openpyxl (máy của đề không có) vào container đề. Không tùy loại đề, để setup() làm xong trước khi đồng hồ của đề chạy. tools.py để `from tools import ...` mà model hay viết cũng chạy."""
+    await env.exec(f"mkdir -p {GUARD} && echo 'from helpers import *' > {WORK}/tools.py", timeout_sec=30)
+    await asyncio.gather(env.upload_file(HERE / "helpers.py", f"{WORK}/helpers.py"), env.upload_file(HERE / "guard.py", f"{GUARD}/sitecustomize.py"), *(env.upload_dir(Path(str(module.__file__)).parent, f"{WORK}/{module.__name__}") for module in (openpyxl, et_xmlfile)))
+    await env.exec(f"cp {GUARD}/sitecustomize.py {GUARD}/curl && chmod +x {GUARD}/curl", timeout_sec=30)
+
 
 class Tools:
     """Trạng thái công cụ của một đề: môi trường, sổ ghi web, tài liệu đã ghim, các tệp đã mở."""
@@ -138,29 +157,21 @@ class Tools:
         self.pinned: dict[str, str] = {}
         self.new_rules = False  # vừa ghim một quy chế mà chưa có phiếu nhắc cho nó
         self.seen_text, self.step, self.previews, self.reviewed, self.finish_rounds, self.asked_unread = "", 0, set(), False, 0, False
+        self.unsent = self.batches = 0; self.drafts: set[str] = set()  # số lần xem trước từ lần gửi gần nhất; số lô đã xem trước, không tính các bản sửa; yêu cầu đã cho xem trước nhưng chưa gửi
+        self.compared: list[str] = []  # chỗ khác bản gốc của bảng tính đã báo, chỉ báo một lần; mới báo là chưa đổi gì thì lần sau vẫn so lại
         self.before: dict[str, str] = {}
-        self.asked_write = False
+        self.asked_write = self.looked = False  # looked: đã đưa ảnh kèm lời nhắc soát lần cuối, và từ đó chưa thao tác gì thêm
         self.screen: documents.Image.Image | None = None  # ảnh chụp gần nhất: để đổi tọa độ và biết màn hình có đổi không
         self.view = ""  # ảnh gần nhất đã đưa cho model, có số hoặc đã phóng to
         self.marks: dict[str, tuple[int, int, str]] = {}  # số trên ảnh gần nhất -> (x, y, chữ)
         self.tried: list[tuple[documents.Image.Image, list, str]] = []  # màn hình, thao tác đã làm trên nó, kết quả lần đó
         self.app_files: list[tuple[int, str]] = []
+        self.copying, self.opening = asyncio.Semaphore(5), asyncio.Lock()  # tải nhiều tệp cùng lúc, nhưng mở từng tệp một vì pdfium không chạy được trên hai luồng
         self.web_files: dict[str, str] = {}  # địa chỉ tệp trên web -> tên khi đã tải về
         self.gui_base = next((u for u in contract.urls if "gui" in urlsplit(u).netloc), contract.urls[0] if contract.urls else "") if mode == "gui_api" else ""
         self.gui_base = "{0.scheme}://{0.netloc}".format(urlsplit(self.gui_base)) if self.gui_base else ""
 
     # ---- khởi tạo trong container đề
-
-    async def prepare(self) -> None:
-        """Tạo thư mục tạm, tải helpers.py và openpyxl (máy của đề không có) vào container đề. tools.py để `from tools import ...` mà model hay viết cũng chạy."""
-        await self.env.exec(f"mkdir -p {WORK} && echo 'from helpers import *' > {WORK}/tools.py", timeout_sec=30)
-        await self.env.upload_file(HERE / "helpers.py", f"{WORK}/helpers.py")
-        if self.mode in ("file", "web"):
-            for module in (openpyxl, et_xmlfile): await self.env.upload_dir(Path(str(module.__file__)).parent, f"{WORK}/{module.__name__}")
-        if self.mode == "web":
-            await self.env.exec(f"mkdir -p {GUARD}", timeout_sec=30)
-            await self.env.upload_file(HERE / "guard.py", f"{GUARD}/sitecustomize.py")
-            await self.env.exec(f"cp {GUARD}/sitecustomize.py {GUARD}/curl && chmod +x {GUARD}/curl", timeout_sec=30)
 
     async def survey(self) -> str:
         """Danh mục tệp trong /app, để model khỏi mất một lượt đi tìm."""
@@ -176,14 +187,14 @@ class Tools:
         if not any(p.startswith("/app/files/") for _, p in self.app_files) or sum(size for size, p in self.app_files if p.startswith("/app/files/")) > 60_000_000: return []
         await self.env.download_dir("/app/files", self.local / "files")
         waiting: dict[str, int] = {}
-        for _, path in sorted(self.app_files, key=lambda item: item[1] not in self.contract.mentioned):  # tệp đề nêu tên được ghim trước
+        for _, path in sorted(self.app_files, key=lambda item: self.pin_order(item[1])):
             kind = PurePosixPath(path).suffix.lower()
-            if not path.startswith("/app/files/") or kind not in DOC_TYPES | {".txt", ".md", ".csv"}: continue
+            if not path.startswith("/app/files/") or kind not in DOC_TYPES | {".txt", ".md", ".csv"} and not path.lower().endswith(documents.ARCHIVE): continue
             if self.mode == "gui_x" and path not in self.contract.mentioned: continue
             try: pages = await self.load(path)
             except Exception as err: log.warning("không đọc sẵn được %s: %s", path, err); continue
             text = "\n".join(p.text for p in pages)
-            if kind == ".csv" and text.count("\n") > 30: text = "\n".join(text.splitlines()[:6]) + f"\n… còn {text.count(chr(10)) - 5} dòng, đọc bằng code"
+            if kind == ".csv" and text.count("\n") > 30: text = "\n".join(text.splitlines()[:6]) + f"\n… còn {text.count(chr(10)) - 5} dòng, đọc bằng code; dòng cuối: {text.splitlines()[-1][:300]}"
             if kind in (".xlsx", ".xlsm") and estimate_tokens([{"content": text}]) > config.PIN_DOCUMENT: text = documents.xlsx_text(self.local / path.removeprefix("/app/"), 6)  # bảng nhiều sheet: ít dòng mẫu hơn nhưng vẫn đủ tên cột và các giá trị ghi chú
             scan = any(p.image is not None for p in pages)
             if (scan or not self.pin(path, text)) and kind not in (".csv", ".xlsx", ".xlsm"): waiting[path] = len(pages)
@@ -192,7 +203,9 @@ class Tools:
         return [f"{len(waiting)} tệp, {sum(waiting.values())} trang, là bản scan, ảnh hoặc tài liệu dài: {names}", "Đọc hết bằng read_document, gộp một hai lần gọi với mẫu *."]
 
     def pin(self, path: str, text: str) -> bool:
+        if path.startswith("/app/output/"): return False  # kết quả còn sửa nữa, ghim là giữ bản cũ
         if self.pinned.get(path) == text: return True
+        self.pinned.pop(path, None)  # nội dung đã đổi thì bản cũ không còn đúng, kể cả khi bản mới không đủ chỗ ghim
         size = estimate_tokens([{"content": text}])
         room = config.PIN_TOTAL - sum(estimate_tokens([{"content": t}]) for t in self.pinned.values())
         if not text.strip() or size > config.PIN_DOCUMENT or size > room: return False
@@ -203,8 +216,10 @@ class Tools:
 
     async def load(self, path: str, only: set[int] | None = None, as_image: bool = False, dpi: int = config.RENDER_DPI) -> list[documents.Page]:
         local = self.local / path.removeprefix("/app/") if path.startswith("/app/files/") else self.local / (hashlib.md5(path.encode()).hexdigest()[:10] + PurePosixPath(path).suffix.lower())
-        if not local.exists(): local.parent.mkdir(parents=True, exist_ok=True); await self.env.download_file(path, local)
-        return await asyncio.to_thread(documents.load_pages, local, PurePosixPath(path).name, only, as_image, dpi)
+        if not local.exists() or not path.startswith("/app/files/") or self.contract.in_place:
+            local.parent.mkdir(parents=True, exist_ok=True)
+            async with self.copying: await self.env.download_file(path, local)
+        async with self.opening: return await asyncio.to_thread(documents.load_pages, local, PurePosixPath(path).name, only, as_image, dpi)
 
     # ---- điều phối
 
@@ -227,19 +242,21 @@ class Tools:
         script, out = f"{WORK}/step_{self.step}.{suffix}", f"{WORK}/step_{self.step}.out"
         seconds = int(max(5, min(config.CODE_TIMEOUT, self.seconds_left() - config.STOP_SECONDS)))
         packed = base64.b64encode(code.encode()).decode()
-        run = f"mkdir -p {WORK} && cd {WORK} && echo {packed} | base64 -d > {script} && timeout -k 3 {seconds} {command} {script} > {out} 2>&1; echo $? $(wc -c < {out})"
-        res = await self.env.exec(run, timeout_sec=seconds + 15)
-        rc, size = (res.stdout or "1 0").split()[-2:]
         half = limit * 3  # byte, chữ tiếng Việt tốn tới 3 byte
-        shown = (await self.env.exec(f"cat {out}" if int(size) <= 2 * half else f"head -c {half} {out}; echo; echo '…'; tail -c {half} {out}", timeout_sec=30)).stdout or ""
-        return int(rc), clip(shown, limit), out
+        run = f"mkdir -p {WORK} && cd {WORK} && echo {packed} | base64 -d > {script} && timeout -k 3 {seconds} {command} {script} > {out} 2>&1; echo @hx $?; if [ $(wc -c < {out}) -le {2 * half} ]; then cat {out}; else head -c {half} {out}; echo; echo '…'; tail -c {half} {out}; fi"
+        res = (await self.env.exec(run, timeout_sec=seconds + 15)).stdout or ""
+        rc = re.search(r"^@hx (\d+)\n", res, re.M)
+        return int(rc[1]) if rc else 1, clip(res[rc.end():] if rc else res, limit), out
 
     async def helper(self, function: str, seconds: int = 60, **payload) -> Any:
         """Gọi một hàm của helpers.py trong container đề, trả JSON ở dòng in cuối. Không có JSON thì báo ValueError."""
-        local, target = self.local / "payload.json", f"{WORK}/.payload_{self.step}.json"
-        local.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-        await self.env.upload_file(local, target)
-        out = ((await self.env.exec(f"cd {WORK} && timeout {seconds} python3 helpers.py {function} {target}", timeout_sec=seconds + 15)).stdout or "").strip()
+        data = json.dumps(payload, ensure_ascii=False).encode()
+        feed, source = f"echo {base64.b64encode(data).decode()} | base64 -d | ", "/dev/stdin"
+        if len(feed) > config.INLINE_CHARS:
+            local, feed, source = self.local / "payload.json", "", f"{WORK}/.payload_{self.step}.json"
+            local.write_bytes(data)
+            await self.env.upload_file(local, source)
+        out = ((await self.env.exec(f"cd {WORK} && {feed}timeout {seconds} python3 helpers.py {function} {source}", timeout_sec=seconds + 15)).stdout or "").strip()
         try: return json.loads(out.splitlines()[-1])
         except (ValueError, IndexError): raise ValueError(out[-400:] or "không có phản hồi") from None
 
@@ -259,7 +276,19 @@ class Tools:
         if rc in (124, 137): return Result("error", "quá giờ, đã dừng", out, [path], "chia nhỏ việc, hoặc dùng collect_table thay vì mở từng trang", script=script)
         if rc: return Result("error", f"code lỗi (mã {rc})", out, [path], "đọc dòng lỗi cuối, sửa đúng chỗ đó", script=script)
         if self.mode == "web" and len(HTML_TAG.findall(out)) >= 5 and (page := await self.read_html(path)): return Result("ok", "đã chạy; code in HTML thô nên harness tách sẵn thành chữ, bảng, form dưới đây", clip(page), [path], "dùng ngay phần đã tách. Trang khác thì gọi fetch_page hoặc collect_table, không viết regex trên HTML", script=script)
-        return Result("ok", "đã chạy" if out else "đã chạy, không in gì", out, [path] if "ký tự ở giữa" in out else [], script=script)
+        files = [path] if "ký tự ở giữa" in out else []
+        if self.mode == "web" and (seen := await self.next_draft(script)): return Result("warning", f"đã chạy; {seen.summary}", f"{out}\n{seen.body}".strip(), files, seen.next, script=script)
+        return Result("ok", "đã chạy" if out else "đã chạy, không in gì", out, files, script=script)
+
+    async def next_draft(self, script: str) -> Result | None:
+        """Từ lô ghi thứ hai: code vừa tạo tệp yêu cầu thì xem trước ngay trong kết quả của nó, để lượt sau gọi post_requests là gửi được luôn, đỡ một lượt mỗi lô."""
+        if self.batches >= config.BATCH_PREVIEWS or not any(e["state"] == "ok" for e in self.ledger.values()): return None
+        try:
+            made = (await self.env.exec(f"find {WORK} -maxdepth 1 -name '[!.]*.json' -size -900k -newer {script}", timeout_sec=30)).stdout or ""
+            for path in made.split()[:3]:
+                if (seen := await self.post_requests(path, 0, draft=True)).status == "warning": return seen
+        except Exception as err: log.warning("không xem trước được tệp yêu cầu: %s", err)  # code đã chạy xong, đừng báo thành lỗi
+        return None
 
     async def read_html(self, path: str) -> str:
         """Tách HTML thô mà code vừa in ra; hỏng hoặc gần như không có gì thì trả rỗng để giữ nguyên bản thô."""
@@ -269,19 +298,17 @@ class Tools:
 
     async def expand(self, path: str) -> list[str]:
         """Đường dẫn, mẫu *, thư mục hoặc địa chỉ web -> danh sách tệp trong container đề."""
-        found = []
-        for item in (p.strip() for p in re.split(r"[,\n]", path) if p.strip()):
-            if item.startswith("http"):
-                if urlsplit(item).netloc not in self.contract.hosts: raise ValueError(f"địa chỉ ngoài ứng dụng của đề: {item}")
-                got = await self.helper("fetch_file", url=item)
-                if "file" not in got: raise ValueError(f"{item} không phải tệp (HTTP {got['status']}); trang web thì dùng fetch_page trong run_code")
-                found.append(got["file"])
-                continue
-            item = item if item.startswith("/") else f"/app/files/{item}"
-            pattern = shlex.quote(item).replace("*", "'*'").replace("?", "'?'") if re.search(r"[*?]", item) else shlex.quote(item)
-            res = await self.env.exec(f"shopt -s globstar nullglob 2>/dev/null; for p in {pattern}; do find \"$p\" -type f; done | sort", timeout_sec=30)
-            found += [p for p in (res.stdout or "").splitlines() if p.startswith("/")]
-        return list(dict.fromkeys(found))
+        items = [p.strip() for p in re.split(r"[,\n]", path) if p.strip()]
+        web = [item for item in items if item.startswith("http")]
+        if strange := [item for item in web if urlsplit(item).netloc not in self.contract.hosts]: raise ValueError(f"địa chỉ ngoài ứng dụng của đề: {strange[0]}")
+        got = dict(zip(web, await self.helper("fetch_files", config.CODE_TIMEOUT, urls=web))) if web else {}
+        for item, page in got.items():
+            if "file" not in page: raise ValueError(f"{item} không phải tệp (HTTP {page['status']}); trang web thì dùng fetch_page trong run_code")
+        names = [got[item]["file"] if item in got else item if item.startswith("/") else f"/app/files/{item}" for item in items]
+        if len(web) == len(items): return list(dict.fromkeys(names))
+        patterns = [shlex.quote(name).replace("*", "'*'").replace("?", "'?'") for name in names]
+        res = await self.env.exec("shopt -s globstar nullglob 2>/dev/null; " + "; ".join(f"for p in {pattern}; do find \"$p\" -type f; done | sort" for pattern in patterns), timeout_sec=30)
+        return list(dict.fromkeys(p for p in (res.stdout or "").splitlines() if p.startswith("/")))
 
     async def read_document(self, path: str, pages: str = "", region: list | None = None, as_image: bool = False) -> Result:
         files = await self.expand(path)
@@ -290,9 +317,9 @@ class Tools:
         only = {n for a, b in re.findall(r"(\d+)(?:\s*-\s*(\d+))?", pages or "") for n in range(int(a), int(b or a) + 1)} or None
         dpi = config.ZOOM_DPI if region or (as_image and only) else config.RENDER_DPI
         loaded, failed = [], []
-        for name in files:
-            try: loaded += [(name, p) for p in await self.load(name, only, as_image or bool(region), dpi)]
-            except Exception as err: failed.append(f"{name}: {type(err).__name__} {err}"[:160])
+        for name, got in zip(files, await asyncio.gather(*(self.load(name, only, as_image or bool(region), dpi) for name in files), return_exceptions=True)):
+            if isinstance(got, BaseException): failed.append(f"{name}: {type(got).__name__} {got}"[:160])
+            else: loaded += [(name, p) for p in got]
         self.seen_text += " " + " ".join(files)
         everything = [p for _, p in loaded]
         if region and everything:
@@ -303,36 +330,55 @@ class Tools:
         direct = as_image or bool(region) or len(scans) <= config.DIRECT_PAGES
         sizes = await asyncio.to_thread(documents.total_image_tokens, scans)
         if direct and sizes > config.DIRECT_IMAGE_TOKENS * (2 if as_image or region else 1): direct = False; warnings += ["ảnh quá lớn để xem trực tiếp, đã chuyển sang bản chép"] * bool(as_image or region)
-        images, how = [], "lớp chữ"
+        images, how, copied = [], "lớp chữ", {name for name, p in loaded if p.image is not None and not p.blank and not p.text}
         if scans and direct:
             images, how = [await asyncio.to_thread(documents.data_url, p.image) for p in scans], "ảnh kèm theo"
             if not only and not region: await self.copy_rules(loaded)
         elif scans: how = "bản chép từ ảnh"; warnings += await documents.read_scans(self.gateway, [p for p in scans if not p.text], min(config.READ_SECONDS, self.seconds_left() - config.WARN_SECONDS / 2))
-        parts, last = [], ""
+        parts, last = {name: [] for name in files}, ""
         for name, p in loaded:
             head = f"## {name}" if name != last else ""
             last, shown = name, p.text or ("(trang trắng)" if p.blank else "(xem ảnh)" if direct else "(chưa đọc được)")
-            parts.append((head + "\n" if head else "") + (f"-- trang {p.number}/{p.total}\n" if p.total > 1 else "") + shown + ("\n(trang có hình, dấu hoặc chữ ký: xem ảnh)" if p.drawn and direct else ""))
-        for name in files if not only and not region else []:
+            parts[name].append((head + "\n" if head else "") + (f"-- trang {p.number}/{p.total}\n" if p.total > 1 else "") + shown + ("\n(trang có hình, dấu hoặc chữ ký: xem ảnh)" if p.drawn and direct else ""))
+        overview = {n: self.pinned[n] for n in files if n in self.pinned and n.startswith("/app/files/") and not self.contract.in_place}  # tệp không đổi: bản tóm tắt ghim lúc đầu vẫn đúng
+        for name in sorted(files, key=self.pin_order) if not only and not region else []:
+            if name.lower().endswith(documents.ARCHIVE): continue  # chỉ là danh sách tệp bên trong, không giành chỗ của quy chế
             own = [p for n, p in loaded if n == name]
-            if not direct or all(p.image is None or p.blank or (p.text and RULE_FILE.search(name)) for p in own): self.pin(name, "\n".join(p.text for p in own))
-        body, saved, keep = "\n".join(parts), [], any(name not in self.pinned for name in files)
+            if not direct or all(p.image is None or p.blank or (p.text and self.key_scan(name)) for p in own): self.pin(name, "\n".join(["(bản chép từ ảnh; nghi ngờ thì xem lại bằng as_image=true)"] * (name in copied) + [p.text for p in own]))
+        texts = {name: "\n".join(items) for name, items in parts.items() if items}
+        body, saved, keep = "\n".join(texts.values()), [], any(name not in self.pinned for name in files)
         if len(body) > (config.OLD_RESULT if keep else config.DOCUMENT_CHARS) or (scans and not direct):
             target, local = f"{WORK}/doc_{self.step}.md", self.local / f"doc_{self.step}.md"
             local.write_text(body, encoding="utf-8")
             await self.env.upload_file(local, target)
             saved.append(target)
+        view = body if only or len(body) <= config.DOCUMENT_CHARS else "\n".join(t for n, t in texts.items() if n not in self.pinned)  # tệp đã ghim nằm sẵn ở tin nhắn đầu của lượt sau
+        shown = clip(view, config.DOCUMENT_CHARS)
+        cut = [n for n, t in texts.items() if t.strip() not in shown and n not in self.pinned] if view is not body else []
+        pointer = f"{sum(n in self.pinned for n in texts)} tệp đã ghim nguyên văn ở mục Tài liệu đầu tin nhắn, không lặp lại ở đây" if view is not body else ""
+        for name, text in overview.items():  # ghim lại sau khi đã chọn phần hiện ra ở trên, để bản đọc đầy đủ của lượt này không bị giấu đi
+            if name not in self.pinned: self.pin(name, text)
         labels = "; ".join(f"ảnh {i}: {p.label}" for i, p in enumerate(scans, 1)) if direct and scans else ""
-        hint = "ảnh sẽ bị bỏ sau lượt này: ghi vào note mọi số, mã, dấu ✓/✗, chỗ gạch ngang đọc được" if images else "phần còn lại đọc tiếp bằng run_code từ tệp trên" if len(body) > config.DOCUMENT_CHARS else ""
-        return Result("warning" if warnings else "ok", f"đọc {len(files)} tệp, {len(everything)} trang, cách đọc: {how}", "\n".join(filter(None, [clip(body, config.DOCUMENT_CHARS), labels, *(f"! {w}" for w in warnings[:12])])), saved, hint or ("kiểm các chỗ được cảnh báo" if warnings else ""), images, keep=keep)
+        hint = "ảnh sẽ bị bỏ sau lượt này: ghi vào note mọi số, mã, dấu ✓/✗, chỗ gạch ngang đọc được" if images else f"CHƯA hiện đủ {len(cut)} tệp: {', '.join(cut[:20])}; đọc tiếp bằng run_code từ tệp trên" if cut else "phần còn lại đọc tiếp bằng run_code từ tệp trên" if len(view) > config.DOCUMENT_CHARS else ""
+        return Result("warning" if warnings else "ok", f"đọc {len(files)} tệp, {len(everything)} trang, cách đọc: {how}", "\n".join(filter(None, [shown, pointer, labels, *(f"! {w}" for w in warnings[:12])])), saved, hint or ("kiểm các chỗ được cảnh báo" if warnings else ""), images, keep=keep)
+
+    def pin_order(self, path: str) -> tuple[bool, ...]:
+        """Chỗ ghim có hạn: quy chế trước, rồi tệp đề nêu tên, rồi phụ lục và bản điều chỉnh, sau cùng là chứng từ. Trong mỗi nhóm vẫn theo tên tệp."""
+        name = PurePosixPath(path).name
+        return not RULE_FILE.search(name), name not in self.instruction, not AMENDS.search(name)
+
+    def key_scan(self, name: str) -> bool:
+        """Bản scan phải giữ lâu dài: quy chế, hoặc tệp mà đề nêu đích danh."""
+        return bool(RULE_FILE.search(name)) or PurePosixPath(name).name in self.instruction
 
     async def copy_rules(self, loaded: list[tuple[str, documents.Page]]) -> None:
-        """Quy chế là bản scan ngắn: model chính vẫn xem ảnh, đồng thời chép thành chữ để ghim lâu dài và lập phiếu nhắc."""
-        pages = [p for name, p in loaded if RULE_FILE.search(name) and name not in self.pinned and p.image is not None and not p.blank and not p.text]
-        try: await documents.read_scans(self.gateway, pages, min(config.READ_SECONDS, self.seconds_left() - config.WARN_SECONDS / 2))
+        """Quy chế, hoặc tệp đề nêu đích danh, là bản scan ngắn: model chính vẫn xem ảnh, đồng thời chép thành chữ để ghim lâu dài và lập phiếu nhắc."""
+        pages = [p for name, p in loaded if self.key_scan(name) and name not in self.pinned and p.image is not None and not p.blank and not p.text]
+        try: await documents.read_scans(self.gateway, pages, min(config.COPY_SECONDS, self.seconds_left() - config.WARN_SECONDS / 2))
         except documents.GatewayDown as err: log.warning("không chép được quy chế scan: %s", err)
 
-    async def post_requests(self, requests_file: str, expected_count: int) -> Result:
+    async def post_requests(self, requests_file: str, expected_count: int, draft: bool = False) -> Result:
+        """draft: chỉ xem trước tệp mà run_code vừa tạo, không bao giờ gửi; lô không cần xem trước hoặc tệp không phải danh sách yêu cầu thì trả về khác warning."""
         path = requests_file if requests_file.startswith("/") else f"{WORK}/{requests_file}"
         res = await self.env.exec(f"cat {shlex.quote(path)}", timeout_sec=30)
         fix = "sửa tệp bằng run_code rồi gọi lại"
@@ -341,12 +387,13 @@ class Tools:
         if not isinstance(items, list) or not items: return Result("error", "tệp phải là danh sách không rỗng", next=fix)
         keys: list[str] = []
         for i, item in enumerate(items):
-            if not isinstance(item, dict) or not item.get("url") or not (isinstance(item.get("data"), dict) or "json" in item or item.get("data") is None): return Result("error", f"mục {i} sai khuôn: {str(item)[:200]}", next='mỗi mục là {"url": ..., "data": {...}} hoặc {"url": ..., "json": {...}}')
+            if not isinstance(item, dict) or not item.get("url") or draft and set(item) - {"url", "data", "json", "method"} or not (isinstance(item.get("data"), dict) or "json" in item or item.get("data") is None and not draft): return Result("error", f"mục {i} sai khuôn: {str(item)[:200]}", next='mỗi mục là {"url": ..., "data": {...}} hoặc {"url": ..., "json": {...}}')
             item["url"] = urljoin(self.contract.urls[0] if self.contract.urls else "", item["url"])
             if urlsplit(item["url"]).netloc not in self.contract.hosts: return Result("error", f"mục {i}: máy chủ ngoài đề {item['url']}", next=fix)
             if item.get("data") is None and "json" not in item: item["data"] = {}
+            if item.get("data"): item["data"] = {k: "" if v is None else v for k, v in item["data"].items()}  # urlencode gửi None thành chữ "None"
             keys.append(json.dumps([item.get("method", "POST"), item["url"], item.get("data"), item.get("json")], ensure_ascii=False, sort_keys=True))
-        if len(items) != expected_count: return Result("error", f"tệp có {len(items)} yêu cầu, bạn khai {expected_count}; chưa gửi gì", next="tìm nguyên nhân lệch: lọc sai, trùng, hay thiếu trang")
+        if len(items) != expected_count and not draft: return Result("error", f"tệp có {len(items)} yêu cầu, bạn khai {expected_count}; chưa gửi gì", next="tìm nguyên nhân lệch: lọc sai, trùng, hay thiếu trang")
         if len(items) > config.MAX_POSTS: return Result("error", f"quá {config.MAX_POSTS} yêu cầu một lần", next="soát lại phạm vi việc")
         if repeated := [i for i, k in enumerate(keys) if k in keys[:i]]: return Result("error", f"các mục {repeated[:10]} trùng y hệt mục trước; chưa gửi gì", next=fix)
         unknown = [i for i, k in enumerate(keys) if self.ledger.get(k, {}).get("state") == "unknown" and self.ledger[k]["step"] >= self.step - 1]
@@ -358,12 +405,19 @@ class Tools:
         if digest not in self.previews:
             written = {e["target"]: e for e in self.ledger.values() if e["state"] == "ok"}
             again = [f"! mục {i}: đối tượng này ĐÃ được ghi ở bước {old['step']} với nội dung khác: {old['sent'][:300]} -> {old['message'][:120]}" for i, (_, item) in enumerate(todo, 1) if (old := written.get(write_target(item)))]
+            if draft and again: return Result("ok", "ghi lần hai: để chính post_requests cảnh báo")  # xem trước ở đây thì lệnh post_requests model đã định sẵn sẽ gửi luôn bản thứ hai
+            targets = [write_target(item) for _, item in todo]
+            twice = [f"! mục {targets.index(t) + 1} và {i}: hai thư cho cùng một người trong tệp này; chỉ đúng khi đề đòi một thư cho MỖI phiếu hay yêu cầu, còn một thư mỗi người thì chỉ giữ một" for i, t in enumerate(targets, 1) if "@" in t and targets.index(t) + 1 < i]
             unread = [] if self.asked_unread else await self.unread()
-            if len(self.previews) < 2 or again or unread:
+            revised = self.drafts and any(k not in self.drafts for k, _ in todo)  # sửa bản vừa xem trước thì bản sửa cũng phải được xem
+            if len(self.previews) < 2 or again or unread or ((len(todo) > 1 and self.batches < config.BATCH_PREVIEWS or revised) and self.unsent < config.MAX_PREVIEWS - draft and config.MAX_STEPS - self.step >= 2 and self.seconds_left() > config.WRITE_ONLY_SECONDS):
+                self.batches += not self.unsent; self.unsent += 1; self.drafts = {k for k, _ in todo}
                 self.previews.add(digest); self.asked_unread |= bool(unread)
-                lines = [f"{i}. {item['url']} {sent_text(item)[:260]}" for i, (_, item) in enumerate(todo[:40], 1)]
-                warned = [f"! {len(unread)} tệp chưa mở lần nào: {', '.join(unread[:12])}"] * bool(unread) + again[:10]
-                return Result("warning", f"XEM TRƯỚC {len(todo)} yêu cầu, CHƯA gửi (ghi rồi không hoàn tác được)", "\n".join([clip("\n".join(lines), 6_000), *warned]), next=(prompts.OPEN_FILES if unread else "") + (prompts.SECOND_WRITE if again else "") + prompts.BEFORE_SEND)
+                lines = [f"{i}. {item['url']} {draft_text(item, max(300, config.DOCUMENT_CHARS // len(todo) - 60))}" for i, (_, item) in enumerate(todo, 1)]
+                warned = [f"! {len(unread)} tệp chưa mở lần nào: {', '.join(unread[:12])}"] * bool(unread) + twice[:10] + again[:10]
+                return Result("warning", f"XEM TRƯỚC {len(todo)} yêu cầu, CHƯA gửi (ghi rồi không hoàn tác được)", "\n".join([clip("\n".join(lines), config.DOCUMENT_CHARS), *warned]), next=(prompts.OPEN_FILES if unread else "") + (prompts.SECOND_WRITE if again else "") + prompts.BEFORE_SEND)
+        if draft: return Result("ok", "không cần xem trước")
+        self.unsent = 0; self.drafts -= {k for k, _ in todo}
         for k, item in todo: self.ledger.setdefault(k, {"state": "unsent", "step": self.step, "url": item["url"], "status": None, "message": "", "target": write_target(item), "sent": sent_text(item)})
         try: done = await self.helper("send_requests", config.CODE_TIMEOUT, items=[item for _, item in todo])
         except (RuntimeError, ValueError) as err:  # RuntimeError là quá giờ của môi trường
@@ -409,16 +463,18 @@ class Tools:
             if a["type"] == "type" and len(a["text"]) > 2000: return Result("error", "chuỗi gõ quá 2.000 ký tự", next="chia thành nhiều thao tác type")
             if a["type"] != "type" or a["text"]: clean.append({k: a[k] for k in ("type", *need[a["type"]])})
         moves = [a for a in clean if a["type"] != "wait"]
-        old = next((outcome for shot, done, outcome in self.tried if done == moves and before and documents.same_screen(shot, before)), "") if moves else ""
-        if old: return Result("error", f"thao tác y hệt đã làm trên đúng màn hình này ở {old}; lần này CHƯA làm", next=prompts.SAME_ACTION, images=[self.view])
+        past = [outcome for shot, done, outcome in self.tried if done == moves and before and documents.same_screen(shot, before)] if moves else []
+        old = past[-1] if past else ""
+        if len(past) > 1 or "không đổi" in old or old and any(DECIDES.match(w.strip("' ")) for w in [*words, *(str(a.get("label") or "") for a in actions)]): return Result("error", f"thao tác y hệt đã làm trên đúng màn hình này ở {old}; lần này CHƯA làm", next=prompts.SAME_ACTION, images=[self.view])
+        if moves: self.looked = False
         try: report = await self.helper("gui", 100, actions=clean, base=self.gui_base)
         except (RuntimeError, ValueError) as err: return Result("error", "màn hình không phản hồi", str(err)[:400], next="chờ 2 giây rồi chụp lại bằng actions rỗng")
         local = self.local / "screen.png"
         await self.env.download_file(f"{WORK}/screen.png", local)
         self.screen = picture = documents.Image.open(local).convert("RGB")
-        same, title = before is not None and documents.same_screen(before, picture), report.get("title", "")
+        same = before is not None and documents.same_screen(before, picture)
         frozen = same and bool(moves)
-        if moves and before and not report["error"]: self.tried.append((before, moves, f"bước {self.step}, " + ("màn hình không đổi" if frozen else f"kết quả là cửa sổ {title!r}" if title else "màn hình có đổi")))
+        if moves and before and not report["error"]: self.tried.append((before, moves, f"bước {self.step}, " + ("màn hình không đổi" if frozen else "màn hình có đổi")))
         (self.logs_dir / "screens").mkdir(exist_ok=True)
         (self.logs_dir / "screens" / f"{self.step:03d}.png").write_bytes(local.read_bytes())
         if region and not report["error"]:
@@ -429,10 +485,9 @@ class Tools:
             self.view, seen = documents.png_url(numbered), "màn hình hiện tại"
             if self.marks: numbered.save(self.logs_dir / "screens" / f"{self.step:03d}_so.jpg", quality=80)
         did = f"{report['done']} thao tác" + (f" (bấm chữ {', '.join(words)})" if words else "")
-        where = f"; cửa sổ: {title}" if title else ""
-        if report["error"]: return Result("error", f"làm được {report['done']}/{report['total']} thao tác{where}", report["error"], next="xem ảnh để biết đang ở đâu rồi làm tiếp", images=[self.view])
-        if frozen: return Result("error", f"đã làm {did} nhưng màn hình KHÔNG đổi{where}", next="gọi một thao tác wait 1 giây để xem lại; vẫn không đổi thì bấm trượt hoặc đã cuộn hết: nhìn lại ảnh, bấm bằng mark, đổi điểm bấm hoặc dùng bàn phím, không lặp y nguyên", images=[self.view])
-        return Result("ok", f"đã làm {did}, ảnh là {seen}{where}", images=[self.view])
+        if report["error"]: return Result("error", f"làm được {report['done']}/{report['total']} thao tác", report["error"], next="xem ảnh để biết đang ở đâu rồi làm tiếp", images=[self.view])
+        if frozen: return Result("error", f"đã làm {did} nhưng màn hình KHÔNG đổi", next="gọi một thao tác wait 1 giây để xem lại; vẫn không đổi thì bấm trượt hoặc đã cuộn hết: nhìn lại ảnh, bấm bằng mark, đổi điểm bấm hoặc dùng bàn phím, không lặp y nguyên", images=[self.view])
+        return Result("ok", f"đã làm {did}, ảnh là {seen}", images=[self.view])
 
     async def calculate(self, code: str) -> Result:
         if problem := calc_error(code): return Result("error", problem, next="chỉ tính toán thuần, ghi dữ liệu trực tiếp trong code")
@@ -449,32 +504,49 @@ class Tools:
         local.write_text(content, encoding="utf-8")
         await self.env.exec(f"mkdir -p {shlex.quote(str(PurePosixPath(target).parent))}", timeout_sec=20)
         await self.env.upload_file(local, target)
+        if images := await self.look(): return Result("ok", f"đã ghi {target}", next=prompts.LAST_LOOK, images=images)
         return Result("ok", f"đã ghi {target}")
 
+    async def look(self) -> list[str]:
+        """Ảnh màn hình để soát lần cuối, gửi kèm kết quả của write_output hoặc finish: bắt model tự đi chụp thì mất thêm hai lượt."""
+        if not self.mode.startswith("gui") or self.looked or self.seconds_left() <= config.WRITE_ONLY_SECONDS: return []
+        try: images = (await self.gui_action([])).images
+        except Exception as err: log.warning("không chụp được màn hình: %s", err); images = []  # tệp kết quả đã ghi xong, không được báo lỗi
+        self.looked = bool(images)
+        return images
+
     # ---- kết thúc
+
+    def replaced(self, entry: dict) -> bool:
+        """Bản bị từ chối mà sau đó bản sửa cho đúng đối tượng ấy đã ghi được."""
+        return entry["state"] in ("failed", "unsent") and not entry["target"].endswith("[]]") and any(e["state"] == "ok" and e["target"] == entry["target"] and e["step"] > entry["step"] for e in self.ledger.values())
 
     def ledger_text(self) -> str:
         """Sổ ghi web rút gọn, luôn có trong ngữ cảnh sau khi rút lịch sử."""
         if not self.ledger: return ""
         states = [e["state"] for e in self.ledger.values()]
-        bad = [f"{e['url']} -> {e['state']} HTTP {e['status']} {e['message'][:100]}" for e in self.ledger.values() if e["state"] != "ok"]
+        bad = [f"{e['url']} -> {e['state']} HTTP {e['status']} {e['message'][:100]}" for e in self.ledger.values() if e["state"] != "ok" and not self.replaced(e)]
         return f"{states.count('ok')} yêu cầu đã gửi thành công" + (f"; {len(bad)} mục chưa xong:\n" + "\n".join(bad[:10]) if bad else "")
 
     async def outputs_ok(self) -> bool:
         """Đã có kết quả dùng được chưa (dùng khi gateway hỏng để quyết định kết thúc hay để kit chạy lại)."""
-        return not self.contract.no_output and not await checks.check_outputs(self.env, self.contract)
+        return not self.contract.no_output and not await checks.check_outputs(self.env, self.contract, self.before)
 
     async def finish(self, summary: str) -> Result:
         restored = await checks.restore(self.env, self.before, self.instruction) if self.before and (self.contract.files or self.contract.folders) else []
-        errors = await checks.check_outputs(self.env, self.contract)
+        errors = await checks.check_outputs(self.env, self.contract, self.before)
         if restored: log.info("đã khôi phục tệp đầu vào: %s", restored)
-        errors += [f"yêu cầu chưa thành công: {e['url']} HTTP {e['status']} {e['message'][:120]}" for e in self.ledger.values() if e["state"] in ("failed", "unknown")][:5] if self.finish_rounds == 0 else []
+        errors += [f"yêu cầu chưa thành công: {e['url']} HTTP {e['status']} {e['message'][:120]}" for e in self.ledger.values() if e["state"] in ("failed", "unknown") and not self.replaced(e)][:5] if self.finish_rounds == 0 else []
         unread = [] if self.asked_unread else await self.unread()
         if unread: self.asked_unread = True; errors.append(f"các tệp này chưa thấy được đọc: {unread[:12]}; đọc rồi hãy kết thúc, đã đọc bằng code thì gọi finish lại")
+        missing = any(e.startswith("chưa có /") for e in errors)  # còn thiếu tệp kết quả thì chưa có gì để so, lần finish sau mới so
+        if not missing and (not self.compared or checks.UNCHANGED in str(self.compared)) and self.seconds_left() > config.WRITE_ONLY_SECONDS and (changed := await checks.changed_books(self.env, self.contract, self.before, self.instruction)) and changed != self.compared: self.compared = changed; errors += changed
         if self.mode == "web" and not self.asked_write and not any(e["state"] == "ok" for e in self.ledger.values()): self.asked_write = True; errors.append(prompts.NOTHING_SENT)
+        images = []
+        if self.mode.startswith("gui") and not self.asked_write and not self.looked: self.asked_write = True; images = await self.look(); errors.append(prompts.LAST_LOOK)
         if errors and self.finish_rounds < config.MAX_CHECK_ROUNDS and self.seconds_left() > config.WRITE_ONLY_SECONDS:
             self.finish_rounds += 1
-            return Result("error", "chưa kết thúc được", "\n".join(f"- {e}" for e in errors[:12]), next="sửa đúng các chỗ trên rồi gọi finish")
+            return Result("error", "chưa kết thúc được", "\n".join(f"- {e}" for e in errors[:12]), next="sửa đúng các chỗ trên rồi gọi finish", images=images)
         if not errors and not self.reviewed and self.review != "off" and self.contract.files and self.seconds_left() > config.WARN_SECONDS:
             self.reviewed = True
             if doubts := await self.last_look(summary): return doubts
@@ -483,9 +555,11 @@ class Tools:
     async def unread(self) -> list[str]:
         """Tài liệu đầu vào chưa từng xuất hiện trong lệnh hay kết quả nào, và tệp trên web chưa tải về lần nào (chỉ thấy tên trong danh sách thì chưa tính là đọc)."""
         if self.mode.startswith("gui"): return []
-        named = [p for _, p in self.app_files if p in self.contract.mentioned or (p.startswith("/app/files/") and PurePosixPath(p).suffix.lower() in DOC_TYPES)]
+        inputs = [PurePosixPath(p) for _, p in self.app_files if not p.startswith(checks.OUTPUT + "/")]
+        named = [str(p) for p in inputs if str(p) in self.contract.mentioned or p.suffix.lower() in DOC_TYPES]
+        folders = {str(PurePosixPath(*p.parts[:3])): None for p in inputs if len(p.parts) > 3 and p.suffix.lower() not in DOC_TYPES}  # nhật ký, cấu hình, gói sao lưu: code thường mở cả thư mục mà không nêu tên từng tệp
         opened = set(((await self.env.exec(f"ls {WORK}/files 2>/dev/null", timeout_sec=20)).stdout or "").split()) if self.web_files else set()
-        return [p for p in named if PurePosixPath(p).name not in self.seen_text] + [url for url, name in self.web_files.items() if name not in opened]
+        return [p for p in named if PurePosixPath(p).name not in self.seen_text] + [f"mọi tệp trong {d}/" for d in folders if d not in self.seen_text] + [url for url, name in self.web_files.items() if name not in opened]
 
     async def last_look(self, summary: str) -> Result | None:
         """Soát lần cuối, một lần mỗi đề. `self`: đưa lại đầu ra cho model chính tự đối chiếu. `pro`: V Pro đọc độc lập, không thấy lỗi thì cho qua."""

@@ -1,6 +1,6 @@
 """Mọi con số chỉnh được của harness nằm ở đây, để đo và đổi ở một chỗ."""
 
-VERSION = "2.2.3"
+VERSION = "2.3.3"
 
 # Thời gian (giây). Harbor cắt ở 600; chừa vài giây cho việc đóng gói kết quả.
 RUN_SECONDS, WARN_SECONDS, WRITE_ONLY_SECONDS, STOP_SECONDS = 592, 150, 90, 45
@@ -39,11 +39,17 @@ TOKEN_BUDGET = 2_600_000  # token quy đổi mỗi đề, chặn vòng lặp vô
 # Phiếu nhắc: V Pro đọc đề và quy chế một lần trước khi làm
 PLAN_SECONDS, PLAN_CHARS, MAX_PLANS = 75, 3_000, 2
 
+INLINE_CHARS = 100_000  # tham số cho helpers.py đi thẳng trong lệnh tới mức này; Linux chỉ nhận 128 KiB một tham số dòng lệnh
+
 # Đọc tài liệu
 RENDER_DPI, ZOOM_DPI = 150, 220
 DIRECT_PAGES, DIRECT_IMAGE_TOKENS = 6, 5_000  # trong mức này model chính tự xem ảnh, vượt thì giao cho model đọc
 PAGES_PER_REQUEST, GROUP_IMAGE_TOKENS = 8, 4_000  # trang scan đã cắt lề trung bình 340 token
 READ_SECONDS = 165
+COPY_SECONDS = 45  # chép thêm bản scan mà model đã xem được ảnh: có thì tốt, không đáng chờ lâu
 
 # Phanh
 MAX_STEPS, MAX_CHECK_ROUNDS, MAX_POSTS = 60, 2, 400
+MAX_PREVIEWS = 4  # model sửa bản nháp mãi thì tới lần này cho gửi, vì không gửi gì là hỏng cả đề
+BATCH_PREVIEWS = 5  # model gửi từng bản ghi một: xem trước đủ từng này lô khác nhau rồi thì lô mới được gửi luôn, để không tốn gấp đôi số lượt
+CLOSING_STEPS = 6  # còn từng này lượt công cụ thì báo model ghi kết quả, như khi sắp hết giờ

@@ -38,7 +38,8 @@ Việc trên ứng dụng web: đã đăng nhập sẵn, bản đồ trang ở �
 GUI = """
 
 Việc trên màn hình: chỉ nhìn ảnh, dùng chuột và bàn phím. Mọi tọa độ và region tính theo phần nghìn chiều rộng, chiều cao màn hình (0 đến 1000), gốc ở góc trên trái, không phải điểm ảnh, dù đề có ghi kích thước màn hình.
-- Trên ảnh, cạnh nhiều cụm chữ có số đỏ nền vàng do harness vẽ thêm, không phải dữ liệu của phần mềm và được đánh lại ở mỗi ảnh. Số nằm sát bên trái, bên phải, trên hoặc dưới chữ của nó; số của nút thường nằm ngay dưới nút. Bấm vào chữ có số thì dùng mark = số đó kèm label = chữ định bấm chép từ ảnh, đừng ước lượng x, y; số và chữ không khớp thì harness chưa bấm và báo số đúng. Ô trống bên phải một nhãn: mark của nhãn, kèm x của ô. Chỗ không có số thì dùng x, y. Kết quả trả về ghi lại chữ đã bấm và tên cửa sổ: đối chiếu với ý định.
+- Trên ảnh, cạnh nhiều cụm chữ có số đỏ nền vàng do harness vẽ thêm, không phải dữ liệu của phần mềm và được đánh lại ở mỗi ảnh. Số nằm sát bên trái, bên phải, trên hoặc dưới chữ của nó; số của nút thường nằm ngay dưới nút. Bấm vào chữ có số thì dùng mark = số đó kèm label = chữ định bấm chép từ ảnh, đừng ước lượng x, y; số và chữ không khớp thì harness chưa bấm và báo số đúng. Ô trống bên phải một nhãn: mark của nhãn, kèm x của ô. Chỗ không có số thì dùng x, y. Kết quả trả về ghi lại chữ đã bấm: đối chiếu với ý định.
+- Quy chế hay tài liệu chỉ xem được trên màn hình: chép ĐỦ mọi điều khoản, ngưỡng và mã lý do vào note, vì ảnh cũ sẽ bị bỏ.
 - Mỗi ảnh chỉ được giữ vài lượt: ghi vào note mọi mã, số, dấu, chữ ký vừa đọc được.
 - Danh sách dài hơn màn hình thì cuộn hoặc sang trang cho tới hết; dùng ô tìm kiếm hoặc bộ lọc nếu có.
 - Chữ nhỏ, con dấu, chữ ký, dấu ✓/✗: gọi gui_action kèm region để phóng to đúng vùng đó; vẫn chưa rõ thì dùng nút phóng to của phần mềm.
@@ -52,7 +53,7 @@ CARDS = {"file": FILE, "web": WEB, "gui_x": GUI, "gui_api": GUI}
 REVIEW = "đối chiếu từng điều khoản của đề và quy chế với cách code đã xử lý: hiệu lực, phạm vi, ngưỡng, ngày khóa, thứ tự ưu tiên, làm tròn, định dạng, đủ dòng. Nghi chỗ nào thì kiểm bằng dữ liệu gốc và sửa; đúng hết thì gọi finish lại, note ghi các điều khoản đã đối chiếu"
 
 REVIEW_SENT = "phần đã ghi vào ứng dụng đã được soát trước khi gửi và KHÔNG rút lại được: không gửi lại, không gửi bản sửa cho đối tượng đã ghi, dù bạn đổi ý. Chỉ đối chiếu TỆP kết quả với đề và với danh sách đã ghi ở trên: đủ dòng, đúng mã, đúng số, đúng định dạng, khớp nhau; lệch thì sửa tệp. Chỉ gửi thêm khi còn đối tượng bắt buộc mà danh sách trên chưa có. Đúng hết thì gọi finish lại"
-BEFORE_SEND = "đây là lần soát kỹ cuối cùng TRƯỚC khi ghi. Đối chiếu từng dòng với từng điều khoản của đề và quy chế: hiệu lực, đúng đối tượng, phạm vi, số tiền, ngày giờ, mã lý do, các bản ghi sát ngưỡng, thứ tự ưu tiên, có sót đối tượng nào không. Chỗ nào chưa chắc thì kiểm bằng dữ liệu gốc trước. Đúng hết thì gọi lại y nguyên để gửi; sai thì sửa tệp"
+BEFORE_SEND = "đây là lần soát kỹ cuối cùng TRƯỚC khi ghi. Đối chiếu từng dòng với từng điều khoản của đề và quy chế: hiệu lực, đúng đối tượng, phạm vi, số tiền, ngày giờ, mã lý do, các bản ghi sát ngưỡng, thứ tự ưu tiên, có sót đối tượng nào không. Chỗ nào chưa chắc thì kiểm bằng dữ liệu gốc trước. Đúng hết thì gọi lại post_requests y nguyên để gửi; sai thì sửa tệp"
 OPEN_FILES = "đọc các tệp chưa mở bằng read_document trước (chúng có thể đổi kết quả; chắc chắn không liên quan thì bỏ qua). "
 SECOND_WRITE = "có mục ghi lần HAI cho cùng một đối tượng: với thư hay phiếu thì bản trước không mất đi, gửi nữa là thành HAI bản và hỏng việc. Chỉ gửi khi quy chế cần cả hai, khi đây là ô sửa đè lên giá trị cũ, hoặc khi lần trước phần mềm báo lỗi; còn lại thì bỏ mục đó khỏi tệp. "
 
@@ -73,9 +74,12 @@ Có thì liệt kê tối đa 5 chỗ, mỗi dòng: chỗ sai, điều khoản n
 
 NO_CALL = "Bạn chưa gọi công cụ. Mọi hành động phải qua công cụ; việc đã xong thì gọi finish."
 SAME_ACTION = "làm lại sẽ ra đúng kết quả cũ. Đã xem màn hình đó rồi thì dùng điều đã ghi trong note và đi tiếp sang bản ghi khác; muốn tới chỗ khác thì chọn chữ khác bằng mark, ô khác cùng hàng, hoặc bàn phím"
+BEFORE_CLICK = "đối chiếu bản ghi đang mở với từng điều khoản: phạm vi, ngưỡng, ngày, con dấu, chữ ký, thứ tự ưu tiên lý do. Ghi vào note bảng các bản ghi thuộc phạm vi đã đọc: mã, số liệu, điều khoản, quyết định. Đúng thì gọi lại y nguyên; còn thiếu dữ liệu thì xem trước đã"
+LAST_LOOK = "ảnh kèm theo là màn hình lúc này (không có ảnh thì tự chụp). Trước khi kết thúc hãy soát: mọi bản ghi hoặc ô trong phạm vi đã được lưu, duyệt, từ chối hay gửi đúng chưa; ảnh chưa cho thấy thì mở danh sách ra xem. Thiếu thì làm nốt, KHÔNG làm lại việc đã xong. Đủ rồi thì gọi finish"
 NOTHING_SENT = "chưa có yêu cầu ghi nào được gửi lên ứng dụng. Đọc lại đề: đề bảo lập, sửa, duyệt, hủy, gửi hay nhập gì trên phần mềm thì phải làm bằng post_requests; đề chỉ hỏi số liệu, hoặc quy chế dẫn tới không phải ghi gì, thì gọi finish lại"
 REPEATED = "đã gọi y hệt lệnh này và nó lỗi, không chạy lại. Đổi cách làm: đọc lại thông báo lỗi, kiểm tên cột, đường dẫn, địa chỉ"
 THINK = "Trước khi gọi công cụ tiếp theo, hãy suy luận từng bước: điều gì đã chắc, còn thiếu gì, điều khoản hay tệp nào chưa xét."
+NOT_RUN = "chưa chạy, vì lệnh ngay trước trong cùng lượt chưa xong: đọc kết quả của nó đã, rồi mới gọi lại"
 RESCUE = "Người trước bị kẹt ở các bước trên. Hãy tìm nguyên nhân gốc và gọi công cụ theo hướng khác."
 
 
@@ -83,6 +87,9 @@ def time_note(left: float, warn: float, write_only: float) -> str:
     if left < write_only: return f"\n(còn {int(left)} giây: ghi NGAY kết quả tốt nhất đang có rồi gọi finish)"
     if left < warn: return f"\n(còn {int(left)} giây: dừng tìm hiểu, hoàn tất và ghi kết quả)"
     return f"\n(còn {int(left)} giây)"
+
+
+def steps_note(left: int) -> str: return f"\n(còn {left} lượt gọi công cụ: chưa ghi kết quả thì ghi ngay bản tốt nhất đang có, rồi dùng các lượt còn lại làm nốt việc dở và ghi lại cho khớp)"
 
 
 def plan_messages(instruction: str, pinned: dict[str, str]) -> list[dict]:

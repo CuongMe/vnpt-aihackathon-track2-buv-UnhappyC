@@ -40,7 +40,7 @@ class EndToEnd(unittest.IsolatedAsyncioTestCase):
 
     async def test_file(self):
         """Đề tệp: chặn pip, khôi phục tệp đầu vào bị sửa, xóa tệp tạm trong /app, kiểm đầu ra; đủ thì kết thúc ngay, không tự soát thêm lượt nào."""
-        code = "import openpyxl\nb = openpyxl.load_workbook('/app/files/data.xlsx')\nb['Kết quả']['A1'] = 'Mã nhân viên'\nb.save('/app/output/data.xlsx')\nopen('/app/files/data.xlsx', 'ab').write(b'x'); open('/app/files/tam.txt', 'w').write('x')\nprint(b.sheetnames)"
+        code = "import openpyxl\nb = openpyxl.load_workbook('/app/files/data.xlsx')\nb['Kết quả']['A2'] = 'NV01'\nb.save('/app/output/data.xlsx')\nopen('/app/files/data.xlsx', 'ab').write(b'x'); open('/app/files/tam.txt', 'w').write('x')\nprint(b.sheetnames)"
 
         async def check(env): return (await env.exec("cd /app/files && ls && sha256sum data.xlsx && ls /app/output")).stdout, (await env.exec("python3 -c \"import sys; sys.path.insert(0, '/tmp/work'); import openpyxl; print(openpyxl.load_workbook('/app/output/data.xlsx')['Kết quả']['A1'].value)\"")).stdout
         fake, trajectory, (listing, cell), context = await self.play("d2.tach-thanh-dong.s0100", [step("run_code", code="pip install pandas", language="bash"), DONE, step("run_code", code=code), DONE], check=check)
@@ -167,7 +167,7 @@ class EndToEnd(unittest.IsolatedAsyncioTestCase):
         """Gateway hỏng: vòng 1 nổi đúng lỗi gốc để kit chạy lại, vòng 2 kết thúc êm, vẫn có trajectory."""
         broken = [{"status": 500, "error": {"code": "internal_error", "message": "oops"}}] * 30
         real = asyncio.sleep
-        with mock.patch("harness.model.asyncio.sleep", side_effect=lambda s: real(min(s, 0.05))):
+        with mock.patch.object(config, "RUN_SECONDS", 75), mock.patch("harness.model.asyncio.sleep", side_effect=lambda s: real(min(s, 0.05))):  # còn giờ thì harness chờ và thử lại, nên rút ngắn đồng hồ
             with self.assertRaises(openai.InternalServerError): await self.play("d2.tach-thanh-dong.s0100", list(broken), round="1")
             _, trajectory, _, context = await self.play("d2.tach-thanh-dong.s0100", list(broken))
         self.assertEqual((trajectory.steps[0].source, context.metadata["finished"]), ("user", False))

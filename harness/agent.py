@@ -1,6 +1,7 @@
 """HarnessAgent: vòng lặp chính, đồng hồ, rút lịch sử. Điểm vào của kit: harness.agent:HarnessAgent"""
 import asyncio, json, logging, os, re, time
 from dataclasses import dataclass, field
+from itertools import groupby
 from pathlib import PurePosixPath
 
 import openai
@@ -10,7 +11,7 @@ from harbor.models.agent.context import AgentContext, ModelUsage
 
 from . import checks, config, prompts
 from .model import TRIAL, ContextOverflow, Gateway, GatewayDown, Trajectory, make_limiter, parse_arguments
-from .tools import CUT, FINISH, GUI, POST, RUN_CODE, WRITE, Result, Tools, clip
+from .tools import CALC, CUT, DECIDES, FINISH, GUI, POST, RUN_CODE, WRITE, Result, Tools, clip, install
 
 log = logging.getLogger("harness")
 RETRYABLE = (openai.InternalServerError, openai.RateLimitError, openai.APIConnectionError)  # vòng 1: kit tự chạy lại đề khi thấy các lỗi này
@@ -28,6 +29,16 @@ class Turn:
     thought: bool = True  # False khi đã bật suy luận mà model không trả phần suy luận
 
 
+SENTENCE = re.compile(r"(?<=[.;])(?=\s)|(?<=\n)")
+
+
+def drop_repeats(old: str, new: str) -> str:
+    """Đoạn dài (quy chế, bảng) mà dòng mới chép lại y nguyên thì dòng cũ chỉ còn mấy chữ đầu, để ghi nhớ không cộng dồn mà vẫn thấy bản ghi đó đã có kết luận. Câu ngắn trùng nhau giữa hai bản ghi ("thiếu chữ ký") thì giữ."""
+    fresh = {p.strip(" .;\n") for p in SENTENCE.split(new)}
+    runs = groupby(SENTENCE.split(old), lambda p: p.strip(" .;\n") in fresh)
+    return "".join(f" [{text.strip()[:40]}… trùng nguyên văn một dòng dưới]\n" if seen and len(text) >= 200 and text.strip(" .;\n") in new else text for seen, run in runs if (text := "".join(run)))
+
+
 class Loop:
     """Vòng lặp làm việc của một đề."""
 
@@ -40,7 +51,7 @@ class Loop:
         self.failed_calls: set[str] = set()
         self.silent = self.stuck = 0
         self.gui = tools.mode.startswith("gui")
-        self.finished = False
+        self.finished = self.asked_table = self.reasoned = False
 
     async def prepare(self) -> None:
         """Việc làm bằng code trước lượt gọi đầu tiên; phần nào hỏng thì bỏ qua, model vẫn tự tìm được."""
@@ -48,12 +59,15 @@ class Loop:
             try: return await asyncio.wait_for(job, seconds)
             except Exception as err: log.warning("bỏ qua bước chuẩn bị: %s %s", type(err).__name__, err); return fallback
         t = self.tools
-        t.before = await safely(checks.snapshot(t.env), 60, {})
-        self.files = await safely(t.survey(), 30, "")
-        self.scans = await safely(t.preread(), 60, []) if t.mode != "gui_api" else []
-        if t.mode != "web": return await self.make_plan()
-        found, _ = await asyncio.gather(safely(t.helper("site_map", 40, starts=t.contract.urls), 60, {}), self.make_plan())  # dò trang và lập phiếu cùng lúc
-        self.site, t.web_files = clip(found.get("text", ""), config.SITE_CHARS), found.get("files", {})
+        async def read() -> None:
+            self.files = await safely(t.survey(), 30, "")
+            self.scans = await safely(t.preread(), 60, []) if t.mode != "gui_api" else []
+            await self.make_plan()
+        async def site() -> None:
+            if t.mode != "web": return
+            found = await safely(t.helper("site_map", 40, starts=t.contract.urls), 60, {})
+            self.site, t.web_files = clip(found.get("text", ""), config.SITE_CHARS), found.get("files", {})
+        t.before, *_ = await asyncio.gather(safely(checks.snapshot(t.env), 60, {}), read(), site())  # ba việc không cần kết quả của nhau
 
     async def make_plan(self) -> None:
         """V Pro đọc đề và quy chế một lần rồi lập phiếu nhắc. Chậm hoặc hỏng thì bỏ qua, quy chế nguyên văn vẫn được ghim."""
@@ -116,25 +130,27 @@ class Loop:
     def compact(self, keep: int = config.KEEP_TURNS) -> None:
         """Bỏ các lượt cũ, mỗi lượt để lại vài dòng: đã gọi gì, kết quả, ghi nhớ, phần đã đọc từ ảnh. Đề, quy chế, phiếu nhắc và sổ ghi luôn được dựng lại."""
         for index, turn in enumerate(self.turns[:-keep]):
-            self.history += turn.log
+            for line in turn.log: self.history = ([drop_repeats(old, line) for old in self.history] if self.gui else self.history) + [line]
             if any(r.images for r in turn.results.values()) and (read := self.read_from_images(index)): self.history.append(f"  đọc được từ ảnh: {read}")
         self.turns = self.turns[-keep:]
 
     # ---- quyết định cho lượt tới
 
     @property
-    def closing(self) -> bool: return self.left() < config.WRITE_ONLY_SECONDS or self.gateway.spent() > config.TOKEN_BUDGET
+    def closing(self) -> bool: return self.left() < config.WRITE_ONLY_SECONDS or self.gateway.spent() > config.TOKEN_BUDGET or self.steps_left() <= config.CLOSING_STEPS
+
+    def steps_left(self) -> int: return config.MAX_STEPS - self.tools.step
 
     def thinks(self) -> bool:
         """Bật suy luận trừ khi đang thao tác màn hình trôi chảy hoặc sắp hết giờ."""
         if self.think_policy in ("always", "never"): return self.think_policy == "always"
-        if self.closing: return False
+        if self.closing or self.gateway.slow >= 3: return False  # suy luận đã quá giờ ba lần: thêm lần nữa là mất thêm 90 giây
         last = self.turns[-1] if self.turns else None
         return not (self.gui and last and last.status == "ok" and last.tools == ("gui_action",))
 
     def offered(self) -> list[dict]:
         if not self.closing: return list(self.tools.specs.values())
-        return [GUI, WRITE, FINISH] if self.gui else [RUN_CODE, POST, FINISH] if self.tools.mode == "web" else [RUN_CODE, FINISH]
+        return [GUI, *[CALC] * (self.left() >= config.WRITE_ONLY_SECONDS), WRITE, FINISH] if self.gui else [RUN_CODE, POST, FINISH] if self.tools.mode == "web" else [RUN_CODE, FINISH]
 
     # ---- chạy
 
@@ -155,7 +171,8 @@ class Loop:
             try: reply, step = await self.gateway.chat(config.ROLES["rescue" if rescue else "main"], messages, tools=specs, tool_choice=choice, think=think, parallel=False if self.gui else None); break
             except ContextOverflow: self.compact(keep); self.shrink(); messages = self.messages()
         else: raise GatewayDown("prompt vượt ngữ cảnh sau ba lần rút")
-        turn = Turn(reply.message(), thought=bool(reply.reasoning) or not think)
+        self.reasoned = bool(reply.reasoning)
+        turn = Turn(reply.message(), thought=self.reasoned or not think)
         self.turns.append(turn)
         if not reply.calls:
             self.silent += 1; self.stuck += 1
@@ -163,8 +180,9 @@ class Loop:
             return
         self.silent, results = 0, []
         for call in reply.calls:
-            result = await self.run_call(call)
-            text = result.text() + (prompts.time_note(self.left(), config.WARN_SECONDS, config.WRITE_ONLY_SECONDS) if self.left() < config.SHOW_TIME_BELOW else "")
+            late = self.closing and turn.status == "warning" and call.name == "post_requests" and not any(prompts.SECOND_WRITE in r.next for r in turn.results.values())  # sắp hết giờ hay hết lượt: lô vừa xem trước được gửi luôn, vì có thể không còn lượt sau; ghi lần hai cho cùng đối tượng thì model phải đọc cảnh báo đã
+            result = Result(turn.status, prompts.NOT_RUN) if call.name in ("finish", "post_requests") and turn.status != "ok" and not late else await self.run_call(call)
+            text = result.text() + (prompts.time_note(self.left(), config.WARN_SECONDS, config.WRITE_ONLY_SECONDS) if self.left() < config.SHOW_TIME_BELOW else "") + (prompts.steps_note(self.steps_left()) if self.steps_left() <= config.CLOSING_STEPS else "")
             content = [{"type": "text", "text": text}, *result.content()[1:]] if result.images else text
             turn.replies.append({"role": "tool", "tool_call_id": call.id, "content": content})
             results.append((call.id, text + (f"\n(kèm {len(result.images)} ảnh)" if result.images else "")))
@@ -179,15 +197,18 @@ class Loop:
 
     def log_line(self, call, result: Result) -> str:
         """Một dòng thay cho cả lượt khi lịch sử bị rút: đủ để tìm lại code và số đã tính."""
-        note = str((call.args or {}).get("note", "")).strip()[:600]
+        note = str((call.args or {}).get("note", "")).strip()[:2_000 if self.gui else 600]
         files = ", ".join(filter(None, [result.script, *result.files]))
-        printed = " ".join(result.body[-250:].split()) if result.script else ""
+        printed = " ".join(result.body[-250:].split()) if result.script or call.name == "calculate" else ""
         return f"- bước {self.tools.step} {call.name}: [{result.status}] {result.summary}" + (f"; tệp {files}" if files else "") + (f"; ghi nhớ: {note}" if note else "") + (f"; in ra cuối: {printed}" if printed else "")
 
     async def run_call(self, call) -> Result:
         """Chặn lệnh đã lỗi mà gọi lại y nguyên; các công cụ được phép lặp thì cho qua."""
         key = f"{call.name}{re.sub(r'.note.: ?.(?:[^\"\\]|\\.)*.,?', '', call.raw)}"
         if key in self.failed_calls and call.name in ("run_code", "read_document", "calculate"): return Result("error", prompts.REPEATED)
+        if self.gui and not self.reasoned and not self.asked_table and not self.closing and isinstance(acts := (call.args or {}).get("actions"), list) and any(isinstance(a, dict) and DECIDES.match(str(a.get("label") or "").strip()) for a in acts):
+            self.asked_table = True  # cú bấm không hoàn tác được đầu tiên lại rơi vào lượt tắt suy luận: trả về một lần để lượt sau có suy luận
+            return Result("warning", "CHƯA bấm: nút này không hoàn tác được", next=prompts.BEFORE_CLICK)
         result = await self.tools.call(call.name, call.args, call.raw)
         if result.status == "error": self.failed_calls.add(key)
         elif call.name == "run_code": self.failed_calls.clear()  # code vừa chạy có thể đã tạo tệp hay sửa dữ liệu mà lệnh lỗi trước đó thiếu
@@ -212,7 +233,7 @@ class HarnessAgent(BaseAgent):
 
     def __init__(self, *args, round: int | str = 2, main: str = "", reader: str = "", planner: str = "", review: str = "off", think: str = "auto", **kwargs):
         super().__init__(*args, **kwargs)
-        self.round, self.planner, self.review, self.think, self.mode = int(round), planner, review, think, ""
+        self.round, self.planner, self.review, self.think, self.mode, self.installed = int(round), planner, review, think, "", False
         config.ROLES.update({k: v for k, v in (("main", main), ("reader", reader)) if v})
 
     @staticmethod
@@ -225,6 +246,8 @@ class HarnessAgent(BaseAgent):
         try:
             TRIAL.set((self.logs_dir, self.model_connection.api_key or ""))
             self.mode = await checks.detect_mode(environment)
+            await install(environment)
+            self.installed = True
         except Exception as err: log.warning("setup lỗi, sẽ thử lại khi chạy: %s", err)
 
     def pick_mode(self, instruction: str, contract: checks.Contract) -> str:
@@ -246,7 +269,7 @@ class HarnessAgent(BaseAgent):
         tools = Tools(environment, self.pick_mode(instruction, contract), contract, instruction, gateway, left, self.logs_dir, self.review)
         loop = Loop(tools, gateway, instruction, left, self.think, self.planner)
         try:
-            await tools.prepare()
+            if not self.installed: await install(environment)
             await loop.run()
         except GatewayDown as err:
             log.warning("dừng vì gateway: %s", err)

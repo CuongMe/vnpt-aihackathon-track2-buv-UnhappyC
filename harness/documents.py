@@ -2,7 +2,7 @@
 
 Phần nặng CPU là hàm thường, nơi gọi bọc bằng asyncio.to_thread. Chỉ read_scans gọi model.
 """
-import asyncio, base64, gzip, io, json, logging, re, shutil, subprocess, threading, zipfile
+import asyncio, base64, gzip, io, json, logging, re, shutil, subprocess, tarfile, threading, zipfile
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from difflib import SequenceMatcher
@@ -10,6 +10,7 @@ from pathlib import Path
 from xml.etree import ElementTree
 
 import openpyxl, pdfplumber, pypdfium2
+from openpyxl.utils import get_column_letter
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 from . import config
@@ -19,6 +20,8 @@ from .model import ContextOverflow, Gateway, GatewayDown, image_tokens
 log = logging.getLogger("harness")
 logging.getLogger("pdfminer").setLevel(logging.ERROR)
 IMAGE_TYPES = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
+ARCHIVE = (".zip", ".tar", ".tar.gz", ".tgz")
+MAX_MEMBERS, MAX_UNPACKED = 300, 500_000_000  # liệt kê .tar.gz là phải giải nén cả gói trong bộ nhớ đệm, nên dừng sau từng này byte
 _pdfium = threading.Lock()  # PDFium không an toàn khi nhiều luồng cùng gọi
 
 
@@ -128,6 +131,21 @@ def trim(image: Image.Image) -> tuple[Image.Image, bool]:
     return ImageOps.exif_transpose(image).crop(area), False
 
 
+def enlarge_photo(image: Image.Image, longest: int = 1300) -> Image.Image:
+    """Ảnh chụp nhỏ: cắt lấy tờ giấy sáng trên nền tối, rồi phóng to, vì chữ cao 10 điểm ảnh thì khó đọc dấu. Không thấy rõ tờ giấy, hoặc ngoài tờ giấy còn chữ sáng, thì giữ nguyên ảnh."""
+    small = image.convert("L").resize((max(1, image.width // 8), max(1, image.height // 8)), Image.Resampling.BOX).filter(ImageFilter.MedianFilter(5))
+    values = sorted(small.tobytes())
+    low, high = values[len(values) // 20], values[len(values) * 19 // 20]
+    box = small.point([255 * (v > low + (high - low) // 4) for v in range(256)]).getbbox() if high - low > 80 else None  # ngưỡng thấp vì phần giấy nằm trong bóng tay vẫn là giấy
+    if not (box and 0.1 < (box[2] - box[0]) * (box[3] - box[1]) / (small.width * small.height) < 0.9): return image
+    area, rest = (max(0, box[0] - 1) * 8, max(0, box[1] - 1) * 8, min(image.width, (box[2] + 1) * 8), min(image.height, (box[3] + 1) * 8)), image.convert("L")
+    rest.paste(0, area)
+    if sum(rest.histogram()[(low + high) // 2:]) > 40: return image  # chữ trắng trên nền màu
+    image = image.crop(area)
+    zoom = min(3.0, longest / max(image.size))
+    return image.resize((int(image.width * zoom), int(image.height * zoom)), Image.Resampling.LANCZOS) if zoom > 1 else image
+
+
 def crop(image: Image.Image, region: list[float]) -> Image.Image:
     """Cắt vùng [trái, trên, phải, dưới], phóng to để đọc chữ nhỏ. Nhận tỉ lệ 0..1 lẫn phần nghìn 0..1000, là thang model quen dùng."""
     scale = 1000 if max(region) > 1 else 1
@@ -160,13 +178,14 @@ def image_part(url: str) -> dict: return {"type": "image_url", "image_url": {"ur
 def load_pages(path: Path, source: str, only: set[int] | None = None, as_image: bool = False, dpi: int = config.RENDER_DPI) -> list[Page]:
     """Nạp một tệp thành các trang; trang scan có `image`, trang có chữ có `text`."""
     kind = path.suffix.lower()
+    if kind in (".zip", ".tar", ".tgz", ".gz") and (members := archive_text(path)): return [Page(source, 1, 1, members)]
     if kind == ".gz": return [Page(source, 1, 1, gzip.decompress(path.read_bytes()).decode("utf-8", "replace"))]
     if kind in IMAGE_TYPES:
         image, blank = trim(Image.open(path))
-        return [Page(source, 1, 1, image=image, blank=blank)]
+        return [Page(source, 1, 1, image=image if blank else enlarge_photo(image), blank=blank)]
     if kind == ".docx": return [Page(source, 1, 1, docx_text(path))]
     if kind in (".xlsx", ".xlsm"): return [Page(source, 1, 1, xlsx_text(path))]
-    if kind != ".pdf": return [Page(source, 1, 1, path.read_bytes().decode("utf-8-sig", "replace"))]
+    if kind != ".pdf": return [Page(source, 1, 1, path.read_bytes().decode("utf-8-sig", "backslashreplace"))]
     pages = []
     with _pdfium, pdfplumber.open(path) as pdf:
         doc, total = pypdfium2.PdfDocument(path), len(pdf.pages)
@@ -182,6 +201,22 @@ def load_pages(path: Path, source: str, only: set[int] | None = None, as_image: 
                 page.close()
         finally: doc.close()
     return pages
+
+
+def archive_text(path: Path) -> str:
+    """Tên và cỡ các tệp bên trong .zip, .tar, .tar.gz; không giải nén ra đĩa. Tệp .gz không phải gói nhiều tệp thì trả rỗng để đọc như chữ."""
+    rows, size, note = [], 0, ""
+    try:
+        if path.suffix.lower() == ".zip":
+            with zipfile.ZipFile(path) as pack: rows = [f"{m.filename} ({m.file_size:,}B)" for m in pack.infolist()]
+        else:
+            with tarfile.open(path) as pack:
+                for m in pack:
+                    rows.append(m.name + ("/" if m.isdir() else f" ({m.size:,}B)")); size += m.size
+                    if size > MAX_UNPACKED: note = "\n… gói quá lớn, xem phần còn lại bằng run_code"; break
+    except Exception as err: note = f"\n! gói hỏng sau {len(rows)} mục: {type(err).__name__} {err}"  # zlib, EOF, CRC, tarfile: mỗi kiểu hỏng ném một loại lỗi
+    if not rows and path.suffix.lower() == ".gz": return ""
+    return f"(tệp nén, {len(rows)} mục, chưa kiểm checksum; muốn đọc bên trong thì giải nén vào /tmp/work bằng run_code)\n" + "\n".join(rows[:MAX_MEMBERS]) + (f"\n… còn {len(rows) - MAX_MEMBERS} mục" if len(rows) > MAX_MEMBERS else "") + note
 
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
@@ -204,19 +239,24 @@ def docx_text(path: Path) -> str:
     return "\n".join(line for line in lines if line.strip())
 
 
+TAIL_ROW = re.compile(r"='\W*(tổng|cộng|ghi chú|lưu ý|chú thích)\b", re.I)
+
+
 def xlsx_text(path: Path, rows: int = 25) -> str:
     """Tổng quan bảng tính: sheet, kích thước, vài dòng đầu kèm tọa độ, ô gộp, chỗ bị ẩn, ghi chú ô, mọi giá trị của cột chữ tự do."""
     book, out = openpyxl.load_workbook(path), []
     for sheet in book.worksheets:
         out.append(f"SHEET {sheet.title!r} {sheet.dimensions}" + (" (ẨN)" if sheet.sheet_state != "visible" else ""))
         if sheet.merged_cells.ranges: out.append("  ô gộp: " + ", ".join(str(r) for r in list(sheet.merged_cells.ranges)[:20]))
-        hidden = [k for k, d in sheet.row_dimensions.items() if d.hidden][:20], [k for k, d in sheet.column_dimensions.items() if d.hidden][:20]
-        if any(hidden): out.append(f"  dòng ẩn {hidden[0]}, cột ẩn {hidden[1]}")
-        for row in sheet.iter_rows(max_row=min(sheet.max_row, rows)):
-            cells = [f"{c.coordinate}={c.value!r}" + (f" [ghi chú: {c.comment.text}]" if c.comment else "") for c in row if c.value is not None]
-            if cells: out.append("  " + " ".join(cells)[:900])
-        if sheet.max_row > rows: out.append(f"  … còn {sheet.max_row - rows} dòng, đọc bằng openpyxl trong run_code")
-        for column in sheet.iter_cols(values_only=True): out += [f"  {text}" for i, name in enumerate(column[:6]) if (text := note_values(name, column[i + 1:]))][:1]
+        hidden = [k for k, d in sheet.row_dimensions.items() if d.hidden], [k if d.max in (None, d.min) else f"{k}:{get_column_letter(d.max)}" for k, d in sheet.column_dimensions.items() if d.hidden][:20]  # các cột ẩn liền nhau được lưu gộp thành một mục
+        if any(hidden): out.append(f"  {len(hidden[0])} dòng ẩn {hidden[0][:20]}, cột ẩn {hidden[1]}")
+        lines = [" ".join(f"{c.coordinate}={c.value!r}" + (f" [ghi chú: {c.comment.text}]" if c.comment else "") for c in row if c.value is not None) for row in sheet.iter_rows()]
+        out += [f"  {line[:900]}" for line in lines[:rows] if line]
+        if sheet.max_row > rows:
+            out.append(f"  … còn {sheet.max_row - rows} dòng, đọc bằng openpyxl trong run_code")
+            marked = [line for above, line in zip(lines[rows - 1:], lines[rows:]) if line and (not above or TAIL_ROW.search(line))]  # khối mới sau dòng trống, dòng tổng, ghi chú cuối bảng
+            out += [f"  {line[:200]}" for line in dict.fromkeys([*marked[:4], *[line for line in lines[rows:] if line][-1:]])]
+        for column in sheet.iter_cols(values_only=True): out += [f"  {text}" for i, name in enumerate(column[:40]) if (i < 6 or column[i - 1] is None) and (text := note_values(name, column[i + 1:]))][:1]  # dưới dòng 6 là tiêu đề của bảng thứ hai, phía trên nó phải trống
     return "\n".join(out)
 
 
@@ -295,21 +335,26 @@ def number_labels(image: Image.Image) -> tuple[Image.Image, dict[str, tuple[int,
 
     Số chỉ đặt vào chỗ nền trơn, sát chữ của nó và cách xa chữ khác; chữ trong nút hẹp thì đặt ngay dưới hoặc trên nút. Không còn chỗ như vậy thì cụm chữ đó không có số.
     """
-    out, marks, font = image.convert("RGB"), {}, ImageFont.load_default(11)
+    out, marks, labels = image.convert("RGB"), {}, find_labels(image)
     pen = ImageDraw.Draw(out)
-    for text, (x0, y0, x1, y1) in find_labels(image):
-        number, high = str(len(marks) + 1), 12
-        wide, top = 7 * len(number) + 3, (y0 + y1 - high) // 2
-        near = [(x0 - wide - 2, top, -8, 0), (x1 + 2, top, 8, 0), (x0, y0 - high - 2, 0, -4), (x0, y1 + 2, 0, 4)]
-        outside = [(x0, y, 0, 0) for gap in (8, 11, 14) for y in (y1 + gap, y0 - high - gap)]
-        for x, y, dx, dy in near + outside:
-            area = (x + min(dx, 0), y + min(dy, 0), x + wide + max(dx, 0), y + high + max(dy, 0))
-            if area[0] < 0 or area[1] < 0 or area[2] > out.width or area[3] > out.height: continue
-            low, bright = out.crop(area).convert("L").getextrema()
-            if bright - low > 40: continue  # đè lên chữ, ô tích, đường kẻ đậm hoặc số khác  # pyright: ignore[reportOperatorIssue]
-            pen.rectangle((x, y, x + wide - 1, y + high - 1), fill="yellow"); pen.text((x + 2, y - 1), number, fill="red", font=font)
-            marks[number] = ((x0 + x1) // 2, (y0 + y1) // 2, text)
-            break
+    for size, digit, guard, faint in ((11, 7, 8, 40), (9, 5, 3, 64)):  # lượt hai chỉ cho mã bản ghi trong bảng dày: số nhỏ hơn, sát hơn, được đè đường kẻ nhạt, vì bấm lệch một hàng là sai bản ghi
+        font, high, left = ImageFont.load_default(size), size + 1, []
+        for text, (x0, y0, x1, y1) in labels:
+            number = str(len(marks) + 1)
+            wide, top = digit * len(number) + 3, (y0 + y1 - high) // 2
+            near = [(x0 - wide - 2, top, -guard, 0), (x1 + 2, top, guard, 0), (x0, y0 - high - 2, 0, -4), (x0, y1 + 2, 0, 4)]
+            outside = [(x0, y, 0, 0) for gap in (8, 11, 14) for y in (y1 + gap, y0 - high - gap)]
+            for x, y, dx, dy in near + outside:
+                area = (x + min(dx, 0), y + min(dy, 0), x + wide + max(dx, 0), y + high + max(dy, 0))
+                if area[0] < 0 or area[1] < 0 or area[2] > out.width or area[3] > out.height: continue
+                low, bright = out.crop(area).convert("L").getextrema()
+                if bright - low > faint: continue  # đè lên chữ, ô tích, đường kẻ đậm hoặc số khác  # pyright: ignore[reportOperatorIssue]
+                pen.rectangle((x, y, x + wide - 1, y + high - 1), fill="yellow"); pen.text((x + 2, y - 1), number, fill="red", font=font)
+                marks[number] = ((x0 + x1) // 2, (y0 + y1) // 2, text)
+                break
+            else:
+                if re.search(r"\d{2}", text): left.append((text, (x0, y0, x1, y1)))
+        labels = left
     return out, marks
 
 

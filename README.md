@@ -1,6 +1,6 @@
 # UnhappyC harness for VNPT AI Hackathon 2026, Track 2
 
-This is team UnhappyC's agent harness for Track 2, "The Builder". It drives the three VNPT AI models (V Flash, V Swift and V Pro) through office work on files, web applications and a virtual desktop. The current version is 2.2.3.
+This is team UnhappyC's agent harness for Track 2, "The Builder". It drives the three VNPT AI models (V Flash, V Swift and V Pro) through office work on files, web applications and a virtual desktop. The current version is 2.3.3.
 
 The repository holds the harness, its tests and our evaluation data. To run it you also need the organizers' starter kit, which contains the example and public tasks, and the team's API key.
 
@@ -171,7 +171,7 @@ Web writes cannot be undone, so the model cannot send them straight from its own
 
 In round 1, every task shares one quota per API key, and each task has only 600 seconds. Tasks running side by side spend much of that time waiting for each other. The same happens when two people use one key at once, so ask the team before you start a run.
 
-### Known limits of 2.2.3
+### Known limits of 2.3.3
 
 Desktop tasks are the weakest area. The harness puts numbers on screen text so the model can click by number, but text with no free space around it gets no number. The model then has to guess coordinates and often misses. These tasks also stop at 60 steps, even when time remains.
 
@@ -181,7 +181,7 @@ On web tasks, the model can spend minutes guessing the address of a page that do
 
 The hand-made answers are ours, not the organizers', and some are wrong or incomplete. The answer for `d6.cong-tac-phi.s0101` uses a claim from the wrong department, so a correct run is marked wrong. The answers for `d1.duyet-phieu-chi-gui` do not check what was saved in the application, so a run that never submitted its decision can be marked right.
 
-The container tests in `test_e2e.py` and `test_harbor.py` have not been run on version 2.2.3 yet. The unit tests pass.
+On 30 December 2026 the unit tests, `test_e2e.py` and `test_harbor.py` passed on version 2.3.3 (WSL 3.0.5), including `test_sweep` over all 100 public tasks. These tests use a fake gateway, so they say nothing about the score: no real model has run version 2.3.3 yet.
 
 ## Keeping the project safe
 

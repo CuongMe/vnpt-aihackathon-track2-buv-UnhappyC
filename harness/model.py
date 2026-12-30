@@ -262,6 +262,8 @@ class Gateway:
     dropped: dict[str, set] = field(default_factory=dict)  # tham số mà gateway đã chê
     broken: set = field(default_factory=set)  # model không dùng được
     chars_per_token: float = 2.8
+    slow: int = 0  # số lần suy luận quá giờ
+    last_ok: float = 0.0  # lần gần nhất có model trả lời
 
     def __post_init__(self):
         self.client = openai.AsyncOpenAI(base_url=self.base_url, api_key=self.api_key or "none", max_retries=0)
@@ -295,9 +297,11 @@ class Gateway:
 
     async def chat(self, kind: str, messages: list[dict], *, tools=None, tool_choice=None, think=False, max_tokens: int | None = None, schema=None, parallel: bool | None = None, purpose: str = "main") -> tuple[Reply, dict]:
         """Gọi một lượt, tự xử lý lỗi theo mục 8 của PLAN. Trả câu trả lời và bước trajectory tương ứng."""
-        order = [k for k in (kind, *config.FALLBACK[kind]) if k not in self.broken]
+        wanted, outages, failed = (kind, *config.FALLBACK[kind]), 0, 0.0
+        order = [k for k in wanted if k not in self.broken]
         names, limit, tries, last = {t["function"]["name"] for t in tools or []}, max_tokens or config.MAX_TOKENS[think], {}, None
-        while order:
+        while order or ((purpose == "main" or self.last_ok <= failed) and await self.wait_out(tries, outages)):  # việc phụ: lệnh song song vẫn được trả lời thì không phải gateway sập, đừng chờ; lượt chính bỏ cuộc là hỏng cả đề nên luôn chờ
+            if not order: outages += 1; order = [k for k in wanted if k not in self.broken]; continue  # sau lần đầu mỗi model chỉ thử một lần mỗi vòng, vì `tries` không đặt lại
             kind, left = order[0], self.seconds_left() - config.STOP_SECONDS
             if left < 5: raise GatewayDown("hết giờ", last)
             prompt = self.estimate(messages, tools)
@@ -310,12 +314,13 @@ class Gateway:
             except TimeoutError as err: last = last or err; order.pop(0); continue
             tokens, hold = None, True
             try:
-                res = await self.client.chat.completions.create(**self.payload(kind, messages, tools, tool_choice, think, limit, schema, parallel), timeout=max(5, min(config.REQUEST_TIMEOUT, self.seconds_left() - config.STOP_SECONDS)))
+                res = await self.client.chat.completions.create(**self.payload(kind, messages, tools, tool_choice, think, limit, schema, parallel), timeout=max(5, min(config.REQUEST_TIMEOUT, self.seconds_left() - (config.WRITE_ONLY_SECONDS if think else config.STOP_SECONDS))))
                 if not res.choices: raise ValueError("phản hồi không có choices")
                 tokens, hold = res.usage.total_tokens if res.usage else None, False
             except (openai.APIError, ValueError, TypeError) as err:
                 what, last = classify(err) if isinstance(err, openai.APIError) else "server", err
-                hold = what == "timeout"
+                hold, failed = what == "timeout", failed or time.monotonic()
+                if what != "rate" and (getattr(err, "status_code", None) or 504) < 504: tokens = 0  # gateway từ chối ngay thì chưa tốn token, giữ số ước lượng là lượt gọi lại phải chờ cả phút dù gateway đã khỏe; 429 thì giữ, vì hạn mức đang cạn thật
                 self.note_error(kind, err, what)
                 tries[kind, what] = count = tries.get((kind, what), 0) + 1
                 if what == "overflow": raise ContextOverflow(str(err)[:300]) from err
@@ -326,11 +331,11 @@ class Gateway:
                     self.limiter.blocked[kind] = time.monotonic() + min(5 * 2 ** (count - 1), 30)
                     if purpose != "main" and len(order) > 1: order.append(order.pop(0))
                 elif what == "server" and count <= 2: await asyncio.sleep(3)
-                elif what == "timeout" and count <= 1: pass
+                elif what == "timeout" and count <= 1: self.slow += think; think, limit = False, min(limit, config.MAX_TOKENS[False])  # suy luận quá lâu: gọi lại không suy luận
                 else: order.pop(0)
                 continue
             finally: self.limiter.release(entry, tokens, hold)  # bị hủy từ ngoài thì hold vẫn là True
-            reply = self.read(kind, res, names)
+            reply, self.last_ok = self.read(kind, res, names), time.monotonic()
             if reply.prompt_tokens > 2_000: self.chars_per_token = min(4.0, max(1.8, self.chars_per_token * prompt / reply.prompt_tokens))
             step = self.trajectory.add_reply(reply, self.names[kind], purpose)
             tries["length"] = tries.get("length", 0) + (reply.finish == "length")
@@ -340,6 +345,13 @@ class Gateway:
                 continue
             return reply, step
         raise GatewayDown(f"không model nào trả lời: {last}"[:300], last)
+
+    async def wait_out(self, tries: dict, outages: int) -> bool:
+        """Mọi model đều vừa lỗi tạm thời: nghỉ rồi cho thử lại tới khi gần hết giờ, vì vòng 2 không chạy lại đề. Lỗi loại khác thì thôi."""
+        pause = min(5 * 2 ** outages, 30)
+        if self.broken >= set(config.CONTEXT) or not any((kind, what) in tries for kind in config.CONTEXT for what in ("server", "rate", "timeout")) or self.seconds_left() - config.STOP_SECONDS < pause + 5: return False
+        await asyncio.sleep(pause)
+        return True
 
     def drop_param(self, kind: str, message: str) -> None:
         """Bỏ tham số mà thông báo lỗi nêu tên; không nêu rõ thì bỏ dần từ tham số ít quan trọng nhất."""
