@@ -1,11 +1,12 @@
 """Mọi con số chỉnh được của harness nằm ở đây, để đo và đổi ở một chỗ."""
 
-VERSION = "2.2.3"
+VERSION = "2.2.7"
 
 # Thời gian (giây). Harbor cắt ở 600; chừa vài giây cho việc đóng gói kết quả.
 RUN_SECONDS, WARN_SECONDS, WRITE_ONLY_SECONDS, STOP_SECONDS = 592, 150, 90, 45
 REQUEST_TIMEOUT, CODE_TIMEOUT = 90, 120
 SHOW_TIME_BELOW = 240  # chỉ báo giờ khi sắp hết, để ba lượt chạy có ngữ cảnh giống nhau
+WRITE_BELOW = 300  # còn từng này giây mà chưa ghi gì lên ứng dụng web thì nhắc: từ lúc xem trước tới lúc gửi xong mất 20 đến 90 giây
 
 # Vai trò của từng model; đổi được bằng --ak main=flash, --ak reader=swift, --ak planner=swift ...
 ROLES = {"main": "swift", "reader": "flash", "rescue": "pro", "planner": "pro"}
@@ -34,7 +35,10 @@ OLD_CODE, OLD_RESULT, OLD_IMAGE = 300, 1_200, 1_500  # ký tự còn lại của
 PIN_DOCUMENT, PIN_TOTAL = 2_000, 8_000  # token: tài liệu ngắn được giữ nguyên văn
 RESULT_CHARS, DOCUMENT_CHARS, SITE_CHARS = 3_500, 9_000, 11_000
 GUI_IMAGES = 2  # số ảnh màn hình gần nhất còn trong lịch sử
-TOKEN_BUDGET = 2_600_000  # token quy đổi mỗi đề, chặn vòng lặp vô ích; đủ cho đề dài nhất đã gặp (504K token thô) khi V Pro làm chính
+SCROLL_STEPS = 4  # nấc cuộn tối đa mỗi thao tác: quá mức này trang nhảy hơn một màn hình, model không thấy đoạn giữa
+SCREEN_RULE_LINES = 120  # số dòng quy chế chép từ màn hình được giữ
+COPY_CHARS = 9_000  # ký tự của phần Đã xem; đề màn hình dài nhất đã gặp cần chừng 8.000
+TOKEN_BUDGET = 4_000_000  # token quy đổi mỗi đề, chỉ để chặn vòng lặp vô ích; đề màn hình 60 bước đã tốn 1,3 đến 1,5 triệu
 
 # Phiếu nhắc: V Pro đọc đề và quy chế một lần trước khi làm
 PLAN_SECONDS, PLAN_CHARS, MAX_PLANS = 75, 3_000, 2
@@ -46,4 +50,4 @@ PAGES_PER_REQUEST, GROUP_IMAGE_TOKENS = 8, 4_000  # trang scan đã cắt lề t
 READ_SECONDS = 165
 
 # Phanh
-MAX_STEPS, MAX_CHECK_ROUNDS, MAX_POSTS = 60, 2, 400
+MAX_STEPS, MAX_CHECK_ROUNDS, MAX_POSTS = 120, 2, 400  # số bước chỉ là chốt cuối, đồng hồ mới quyết định lúc dừng

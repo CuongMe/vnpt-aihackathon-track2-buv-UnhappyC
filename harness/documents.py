@@ -3,10 +3,12 @@
 Phần nặng CPU là hàm thường, nơi gọi bọc bằng asyncio.to_thread. Chỉ read_scans gọi model.
 """
 import asyncio, base64, gzip, io, json, logging, re, shutil, subprocess, threading, zipfile
+from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from pathlib import Path
+from typing import NamedTuple
 from xml.etree import ElementTree
 
 import openpyxl, pdfplumber, pypdfium2
@@ -234,6 +236,26 @@ def tesseract(image: Image.Image, *options: str) -> str:
 def ocr(image: Image.Image) -> str: return tesseract(image, "--psm", "4")
 
 
+def text_lines(image: Image.Image, zoom: int = 2) -> list[str]:
+    """Các dòng chữ Tesseract đọc chắc, bỏ dòng rác (biểu tượng, dòng bị cắt nửa ở mép màn hình)."""
+    lines: dict[tuple, list] = {}
+    for row in tesseract(image.resize((image.width * zoom, image.height * zoom), Image.Resampling.LANCZOS), "--psm", "4", "tsv").splitlines()[1:]:
+        cells = row.split("\t")
+        if len(cells) == 12 and cells[11].strip(): lines.setdefault(tuple(cells[1:5]), []).append((cells[11], float(cells[10])))
+    return [" ".join(w for w, _ in words) for words in lines.values() if sum(sure for _, sure in words) >= 75 * len(words) and len(plain("".join(w for w, _ in words))) >= 6]
+
+
+def merge_lines(have: list[str], new: list[str]) -> list[str]:
+    """Ghép các dòng của màn hình mới cuộn vào bản đã chép: dòng trùng giữ bản dài hơn, dòng mới chèn ngay sau dòng trùng đứng trước nó."""
+    out, at = list(have), len(have)
+    for line in new:
+        a = plain(line)
+        same = next((i for i, old in enumerate(out) if a in plain(old) or plain(old) in a or SequenceMatcher(None, a, plain(old), autojunk=False).ratio() >= 0.85), None)
+        if same is None: out.insert(at, line); at += 1
+        else: out[same] = max(out[same], line, key=len); at = same + 1
+    return out
+
+
 def codes(text: str) -> set[str]:
     """Các số và mã từ 4 chữ số trở lên, bỏ dấu ngăn cách, để so hai cách đọc."""
     return {re.sub(r"\D", "", m) for m in re.findall(r"\d[\d.,/-]*\d", text) if len(re.sub(r"\D", "", m)) >= 4}
@@ -241,22 +263,27 @@ def codes(text: str) -> set[str]:
 
 # ---------------------------------------------------------------- đánh số lên chữ trên ảnh chụp màn hình
 
-NUMERIC = re.compile(r"[\d.,:/%+()\s₫đ-]+")  # số tiền, ngày, số lượng: không đánh số, tránh đọc nhầm số đánh dấu vào dữ liệu
+NUMERIC = re.compile(r"[\d.,:/%+()\s₫đ-]+")  # số tiền, ngày, số lượng: không vẽ số bên cạnh, tránh đọc nhầm số đánh dấu vào dữ liệu
 
 
-def read_labels(image: Image.Image) -> list[tuple[str, tuple[int, int, int, int]]]:
-    """Các cụm chữ Tesseract đọc được kèm khung (trái, trên, phải, dưới). Phóng to gấp đôi vì chữ giao diện nhỏ; chữ cách xa nhau trên một dòng là hai ô khác nhau."""
+Box = tuple[int, int, int, int]  # trái, trên, phải, dưới
+Label = tuple[str, Box, float]  # chữ, khung chữ, độ tin cậy trung bình của Tesseract (0..100)
+
+
+def read_labels(image: Image.Image) -> list[Label]:
+    """Các cụm chữ Tesseract đọc được. Phóng to gấp đôi vì chữ giao diện nhỏ; chữ cách xa nhau trên một dòng là hai ô khác nhau."""
     big, labels, before = image.resize((image.width * 2, image.height * 2), Image.Resampling.LANCZOS), [], None
     for row in tesseract(big, "--psm", "11", "tsv").splitlines()[1:]:
         cells = row.split("\t")
-        if len(cells) < 12 or float(cells[10]) < 40 or not cells[11].strip(): continue
+        if len(cells) == 12 and re.fullmatch(r"[|¦›»>]+", cells[11].strip()): before = None  # dấu ngăn các mục menu: chữ hai bên là hai chỗ bấm khác nhau
+        if len(cells) < 12 or float(cells[10]) < 40 or not re.search(r"[^|¦›»>\s]", cells[11]): continue
         x, y, w, h = (int(v) // 2 for v in cells[6:10])
         if labels and cells[2:5] == before and x - labels[-1][1][2] < max(h, labels[-1][1][3] - labels[-1][1][1]):
-            text, (x0, y0, x1, y1) = labels[-1]
-            labels[-1] = (f"{text} {cells[11]}", (x0, min(y0, y), max(x1, x + w), max(y1, y + h)))
-        else: labels.append((cells[11], (x, y, x + w, y + h)))
+            text, (x0, y0, x1, y1), sure = labels[-1]
+            labels[-1] = (f"{text} {cells[11]}", (x0, min(y0, y), max(x1, x + w), max(y1, y + h)), min(sure, float(cells[10])))
+        else: labels.append((cells[11], (x, y, x + w, y + h), float(cells[10])))
         before = cells[2:5]
-    return [(text, box) for text, box in labels if re.search(r"\w", text) and not NUMERIC.fullmatch(text) and 5 <= box[3] - box[1] <= 60]
+    return [label for label in labels if re.search(r"\w", label[0]) and 5 <= label[1][3] - label[1][1] <= 60]
 
 
 def flatten(image: Image.Image) -> Image.Image:
@@ -265,23 +292,144 @@ def flatten(image: Image.Image) -> Image.Image:
     return ImageChops.invert(ImageChops.difference(gray, gray.filter(ImageFilter.MedianFilter(13))))
 
 
-def find_labels(image: Image.Image) -> list[tuple[str, tuple[int, int, int, int]]]:
-    """Các cụm chữ trên màn hình: đọc ảnh gốc, rồi thêm những chữ chỉ thấy ở ảnh đã làm phẳng nền."""
-    def overlap(a, b) -> bool: return min(a[2], b[2]) > max(a[0], b[0]) and min(a[3], b[3]) > max(a[1], b[1])
-    with ThreadPoolExecutor(2) as pool: plain, flat = pool.map(read_labels, (image, flatten(image)))
-    extra = [(text, box) for text, box in flat if len(re.findall(r"\w", text)) > 1 and not any(overlap(box, seen) for _, seen in plain)]
-    return sorted(plain + extra, key=lambda item: ((item[1][1] + item[1][3]) // 24, item[1][0]))
+def inside(point: tuple[float, float], box: Box, pad: int = 0) -> bool: return box[0] - pad <= point[0] <= box[2] + pad and box[1] - pad <= point[1] <= box[3] + pad
+def middle(box: Box) -> tuple[int, int]: return (box[0] + box[2]) // 2, (box[1] + box[3]) // 2
+def overlap(a: Box, b: Box) -> bool: return min(a[2], b[2]) > max(a[0], b[0]) and min(a[3], b[3]) > max(a[1], b[1])
 
 
-def find_marks(label: str, marks: dict[str, tuple[int, int, str]]) -> list[str]:
-    """Các số mang đúng chữ `label`; không có thì các số có chữ gần giống, vì OCR hay sai dấu hoặc gộp cả dòng."""
-    def clean(text: str) -> str: return re.sub(r"[\W_]", "", strip_accents(text))
-    def close(a: str, b: str) -> bool:
-        if not a or not b or "khong" in (a.removesuffix(b), b.removesuffix(a)): return False  # "Duyệt" và "Không duyệt" ngược nghĩa nhau
-        if a in b or (len(b) > 3 and b in a): return True
-        return not re.search(r"\d", a + b) and SequenceMatcher(None, a, b).ratio() >= 0.7  # mã khác nhau một chữ số là hai bản ghi khác nhau
-    want, words = clean(label), {n: clean(word) for n, (*_, word) in marks.items()}
-    return [n for n, word in words.items() if word == want] or [n for n, word in words.items() if close(want, word)]
+def find_boxes(image: Image.Image) -> dict[Box, bool]:
+    """Khung chữ nhật có cạnh thẳng, và khung đó có đứng riêng không. Đứng riêng là nút hoặc ô nhập; dính cạnh khung khác là ô của bảng.
+
+    Tesseract đọc cả màn hình thì bỏ sót chữ trong nút có viền, còn ô nhập trống thì không có chữ nào để đọc; cả hai đều lộ ra ở đường viền.
+    """
+    gray, found = image.convert("L"), []
+    across, along = (ImageChops.difference(gray, ImageChops.offset(gray, *step)).point([0] * 11 + [255] * 245) for step in ((0, 1), (1, 0)))
+    rows = {y: spans for y in range(1, gray.height) if (spans := [m.span() for m in re.finditer(rb"\xff{14,}", across.crop((0, y, gray.width, y + 1)).tobytes())])}
+
+    def side(x: int, y0: int, y1: int) -> bool:
+        """Có nét dọc gần cột x; chừa hai đầu vì nút hay bo góc."""
+        bend = min(8, (y1 - y0) // 4)
+        return any(along.crop((c, y0 + bend, c + 1, y1 - bend)).tobytes().count(255) > 0.7 * (y1 - y0 - 2 * bend) for c in range(max(0, x - 9), min(gray.width, x + 10)))
+    for y0, tops in rows.items():
+        for x0, x1 in tops:
+            for y1 in range(y0 + 14, y0 + 160):
+                match = next((span for span in rows.get(y1, []) if abs(span[0] - x0) <= 3 and abs(span[1] - x1) <= 3), None)
+                if not match or x1 - x0 > 1100 or not (side(x0, y0, y1) and side(x1, y0, y1)): continue
+                box = (min(x0, match[0]), y0, max(x1, match[1]), y1)
+                if y1 - y0 <= 48 and x1 - x0 <= 700 or is_blank(image, box): found.append(box)  # khung lớn chỉ lấy khi trống: ô nhập nhiều dòng
+                break
+    kept: list[Box] = []
+    near = lambda p, q: abs(p - q) <= 3
+    def with_gap(box: Box, other: Box) -> bool: return near(box[0], other[0]) and near(box[2], other[2]) and (near(box[1], other[1]) and box[3] > other[3] or near(box[3], other[3]) and box[1] < other[1])  # một khung cộng thêm khe hở tới khung ngay trên hoặc dưới nó
+    for box in sorted(found, key=lambda b: (b[2] - b[0]) * (b[3] - b[1])):  # viền dày cho hai khung lồng nhau: giữ một
+        if not any(max(abs(p - q) for p, q in zip(box, other)) <= 5 or with_gap(box, other) for other in kept): kept.append(box)
+    def joined(a: Box, b: Box) -> bool: return (near(a[2], b[0]) or near(a[0], b[2])) and near(a[1], b[1]) and near(a[3], b[3]) or (near(a[3], b[1]) or near(a[1], b[3])) and near(a[0], b[0]) and near(a[2], b[2])
+    def holds(a: Box, b: Box) -> bool: return b[2] - b[0] >= 30 and inside(b[:2], a) and inside(b[2:], a)  # khung chứa khung khác là bảng hay ô bảng; mũi tên của ô chọn thì không tính
+    return {box: not any(joined(box, other) or holds(box, other) for other in kept if other != box) for box in kept}
+
+
+def is_blank(image: Image.Image, box: Box) -> bool:
+    low, high = image.crop((box[0] + 4, box[1] + 4, box[2] - 4, box[3] - (18 if box[3] - box[1] > 48 else 4))).convert("L").getextrema()  # ô nhiều dòng có tay kéo ở góc dưới
+    return high - low < 60  # pyright: ignore[reportOperatorIssue]
+
+
+def read_boxes(image: Image.Image, boxes: list[Box]) -> list[Label]:
+    """Cắt riêng từng khung, xếp thành một cột chữ tối trên nền trắng rồi đọc một lượt: nhanh hơn gọi Tesseract cho từng khung."""
+    parts, top, height, words = [], [], 20, {}
+    for box in boxes:
+        part = image.crop((box[0] + 2, box[1] + 2, box[2] - 2, box[3] - 2)).convert("L"); shades = part.histogram()
+        part = ImageOps.autocontrast(part if shades.index(max(shades)) > 127 else ImageChops.invert(part))
+        parts.append(part.resize((part.width * 3, part.height * 3), Image.Resampling.LANCZOS)); top.append(height); height += part.height * 3 + 30
+    if not parts: return []
+    sheet = Image.new("L", (max(p.width for p in parts) + 60, height), 255)
+    for part, y in zip(parts, top): sheet.paste(part, (30, y))
+    for row in tesseract(sheet, "--psm", "6", "tsv").splitlines()[1:]:
+        cells = row.split("\t")
+        if len(cells) < 12 or float(cells[10]) < 40 or not re.search(r"\w", cells[11]): continue
+        words.setdefault(sum(y <= int(cells[7]) + int(cells[9]) / 2 for y in top) - 1, []).append((cells[11], float(cells[10])))
+    return [(" ".join(w for w, _ in words[i]), boxes[i], min(sure for _, sure in words[i])) for i in words if i >= 0]
+
+
+def merge_labels(labels: list[Label], extra: list[Label], cells: bool = False) -> list[Label]:
+    """Thêm chữ mới vào chỗ chưa có chữ; chỗ đã có thì chỉ thay khi bản cũ đọc kém và bản mới chắc hơn hẳn, hoặc bản mới đọc trọn cụm mà bản cũ chỉ được một phần. `cells`: extra là chữ của từng khung; cụm cũ trùm qua nhiều khung thì để nguyên và thêm chữ của khung."""
+    def better(text: str, box: Box, sure: float, old: Label) -> bool: return inside(old[1][:2], box, 12) and inside(old[1][2:], box, 12) and (old[2] < min(80, sure - 10) or sure >= 70 and plain(old[0]) != plain(text) and plain(old[0]) in plain(text))
+    out = list(labels)
+    for text, box, sure in extra:
+        old = [label for label in out if overlap(label[1], box) and not (cells and plain(label[0]) != plain(text) and (label[1][0] < box[0] - 6 or label[1][2] > box[2] + 6))]
+        if old and not all(better(text, box, sure, label) for label in old) or not old and len(re.findall(r"\w", text)) < 2: continue
+        out = [label for label in out if label not in old] + [(text, box, sure)]
+    return out
+
+
+def find_labels(image: Image.Image, boxes: Iterable[Box] = ()) -> list[tuple[str, Box]]:
+    """Các cụm chữ trên màn hình: đọc ảnh gốc và ảnh đã làm phẳng nền, rồi đọc riêng những khung mà hai lượt trên chưa đọc chắc."""
+    with ThreadPoolExecutor(2) as pool: plain_labels, flat = pool.map(read_labels, (image, flatten(image)))
+    labels = merge_labels(plain_labels, flat)
+    blank = {box: is_blank(image, box) for box in boxes}
+    labels = [label for label in labels if not any(empty and inside(middle(label[1]), box) for box, empty in blank.items())]  # viền của ô trống bị đọc thành "L___]"
+    unread = [box for box, empty in blank.items() if not empty and not any(sure >= 80 and inside(middle(seen), box) and seen[0] >= box[0] - 6 and seen[2] <= box[2] + 6 for _, seen, sure in labels)]
+    labels = sorted(merge_labels(labels, read_boxes(image, unread), cells=True), key=lambda item: ((item[1][1] + item[1][3]) // 24, item[1][0]))
+    out = []
+    for text, box, _ in labels:  # mã bị ngắt dòng trong ô hẹp: "NP-" trên, "6137" dưới
+        tail = next((t for t, b, _ in labels if abs(b[0] - box[0]) <= 6 and 0 <= b[1] - box[3] <= 12), "") if text.endswith("-") else ""
+        out.append((text + tail, box))
+    return out
+
+
+def plain(text: str) -> str: return re.sub(r"[\W_]", "", strip_accents(text))
+
+
+def likeness(label: str, text: str) -> int:
+    """Chữ định bấm giống chữ OCR đọc được tới đâu. 3: đúng chữ; 2: đủ chắc để harness tự bấm; 1: gần giống, chỉ để gợi ý; 0: khác."""
+    a, b = plain(label), plain(text)
+    if a == b: return 3 if a else 0
+    if not a or not b or b.isdigit() or "khong" in (a.removesuffix(b), b.removesuffix(a)): return 0  # "Duyệt" và "Không duyệt" ngược nghĩa nhau; số tiền thì phải đúng hẳn
+    if a in b: return 2 if len(a) >= 0.8 * len(b) or len(a) > 3 and re.search(r"[\d_]", label) else 1  # mã hay tên tệp nằm trong chữ của cả dòng là đủ chắc; "Duyệt" với "Duyệt tất cả" thì chưa
+    if b in a: return 2 if len(b) >= 0.85 * len(a) else 1 if len(b) > 3 else 0
+    ratio = 0 if re.search(r"\d", a + b) else SequenceMatcher(None, a, b).ratio()  # mã khác nhau một chữ số là hai bản ghi khác nhau
+    return 2 if ratio >= 0.85 else 1 if ratio >= 0.7 else 0
+
+
+class Mark(NamedTuple):
+    """Một chỗ bấm được. box là nút hoặc ô nhập chứa nó (chữ trần, ô bảng thì không có); names là các nhãn đứng ngay trên và ngay trái khung đó; chữ rỗng là ô trống."""
+    x: int
+    y: int
+    wide: int
+    box: Box | None
+    names: tuple[str, ...]
+    text: str
+
+
+Marks = dict[str, Mark]  # khóa là số trên ảnh, hoặc ~n khi không vẽ số
+
+
+def find_marks(label: str, marks: Marks) -> list[str]:
+    """Các chỗ mang đúng chữ `label`; không có thì các chỗ có chữ gần giống, giống nhất đứng trước, vì OCR hay sai dấu hoặc gộp cả dòng."""
+    scores = {n: likeness(label, word) for n, (*_, word) in marks.items()}
+    return [n for n, score in scores.items() if score == 3] or sorted((n for n, score in scores.items() if score), key=lambda n: (-scores[n], len(marks[n][-1])))
+
+
+def rows(marks: Marks, top: int = 0, bottom: int = 10_000) -> list[str]:
+    """Xếp các cụm chữ thành từng dòng như trên màn hình, các cụm cùng hàng cách nhau bằng |. Chỉ lấy phần có y nằm giữa top và bottom."""
+    lines: list[list[Mark]] = []
+    for mark in sorted((m for m in marks.values() if m.text and top < m.y < bottom), key=lambda m: (m.y, m.x)):
+        if lines and mark.y - lines[-1][0].y <= 7: lines[-1].append(mark)
+        else: lines.append([mark])
+    return [" | ".join(m.text for m in sorted(line, key=lambda m: m.x)) for line in lines]
+
+
+def center_of(label: str, mark: Mark) -> tuple[int, int]:
+    """Điểm giữa của đoạn chữ `label` trong một cụm chữ dài hơn, ước theo vị trí ký tự; không thấy thì giữa cả cụm."""
+    x, y, wide, *_, text = mark
+    whole, part = strip_accents(text), strip_accents(label).strip()
+    start = whole.find(part) if part else -1
+    return (x, y) if start < 0 else (round(x - wide / 2 + wide * (start + len(part) / 2) / len(whole)), y)
+
+
+def shows(text: str, marks: Marks) -> bool:
+    """Chữ vừa gõ có trên màn hình không. OCR hay sai vài chữ nên câu dài chỉ cần khớp liền một nửa ở đầu hoặc cuối (ô hẹp chỉ hiện phần cuối); mã ngắn phải khớp gần đủ, không thì "HET_PHEP" lọt nhờ chữ "phép" ở chỗ khác."""
+    want, seen = plain(text), plain(" ".join(word for *_, word in marks.values()))
+    return len(want) < 4 or any(SequenceMatcher(None, part, seen, autojunk=False).find_longest_match().size >= len(part) * (0.8 if len(part) <= 12 else 0.5) for part in (want[:24], want[-24:]))
 
 
 def same_screen(a: Image.Image, b: Image.Image) -> bool:
@@ -290,26 +438,53 @@ def same_screen(a: Image.Image, b: Image.Image) -> bool:
     return not box or (box[2] - box[0] <= 2 and box[3] - box[1] <= 40)
 
 
-def number_labels(image: Image.Image) -> tuple[Image.Image, dict[str, tuple[int, int, str]]]:
-    """Vẽ số cạnh từng cụm chữ trên bản sao của ảnh. Trả ảnh và bảng số -> (x, y, chữ).
+def only_pointer(a: Image.Image, b: Image.Image, spots: list[tuple[int, int]]) -> bool:
+    """Hai ảnh chỉ khác nhau ở quanh vị trí cũ và mới của con trỏ chuột: cú bấm vừa rồi không làm phần mềm thay đổi gì."""
+    if a.size != b.size: return False
+    a, b = a.copy(), b.copy()
+    for x, y in spots:
+        for picture in (a, b): picture.paste("white", (x - 14, y - 14, x + 26, y + 30))
+    return same_screen(a, b)
 
-    Số chỉ đặt vào chỗ nền trơn, sát chữ của nó và cách xa chữ khác; chữ trong nút hẹp thì đặt ngay dưới hoặc trên nút. Không còn chỗ như vậy thì cụm chữ đó không có số.
+
+def box_names(box: Box, labels: list[tuple[str, Box]], controls: list[Box]) -> tuple[str, ...]:
+    """Nhãn của một ô nhập: chữ ngay trên, thẳng mép trái (tiêu đề cột), và chữ gần nhất bên trái cùng hàng. Chữ nằm trong nút hay ô khác thì không phải nhãn."""
+    outside = [(text, b) for text, b in labels if not any(inside(middle(b), c) for c in controls)]
+    above = [(box[1] - b[3], text) for text, b in outside if abs(b[0] - box[0]) <= 14 and -4 <= box[1] - b[3] <= 26]
+    left = [(box[0] - b[2], text, b) for text, b in outside if -4 <= box[0] - b[2] <= 200 and min(b[3], box[3]) - max(b[1], box[1]) >= 5]
+    names = [min(above)[1]] if above else []
+    if left:
+        gap, text, b = min(left)
+        if not any(b[2] - 4 <= c[0] and c[2] <= box[0] + 4 and min(c[3], box[3]) - max(c[1], box[1]) >= 5 for c in controls if c != box): names.append(text)
+    return tuple(names)
+
+
+def number_labels(image: Image.Image) -> tuple[Image.Image, Marks]:
+    """Vẽ số cạnh từng cụm chữ và từng ô nhập trống trên bản sao của ảnh. Trả ảnh và bảng Marks.
+
+    Số chỉ đặt vào chỗ nền trơn, sát chữ của nó và cách xa chữ khác; chữ trong nút hẹp thì đặt ngay dưới hoặc trên nút. Ô trống mang số nền xanh. Không còn chỗ như vậy, hoặc chữ chỉ là số liệu, thì không vẽ số; vẫn có trong bảng với khóa "~n" để bấm được theo chữ.
     """
-    out, marks, font = image.convert("RGB"), {}, ImageFont.load_default(11)
+    boxes = find_boxes(image)
+    labels = find_labels(image, boxes)
+    controls = [box for box, alone in boxes.items() if alone and sum(inside(middle(b), box) for _, b in labels) <= 1]  # khung có nhiều cụm chữ là dòng đang chọn, không phải nút
+    empty = [("", box) for box in controls if box[2] - box[0] >= 40 and not any(inside(middle(b), box) for _, b in labels)]
+    out, marks, drawn, font = image.convert("RGB"), {}, 0, ImageFont.load_default(11)
     pen = ImageDraw.Draw(out)
-    for text, (x0, y0, x1, y1) in find_labels(image):
-        number, high = str(len(marks) + 1), 12
+    for text, (x0, y0, x1, y1) in labels + empty:
+        holder = next((box for box in controls if inside(middle((x0, y0, x1, y1)), box)), None)
+        number, high, center = str(drawn + 1), 12, Mark((x0 + x1) // 2, (y0 + y1) // 2, x1 - x0, holder, box_names(holder, labels, controls) if holder else (), text)
         wide, top = 7 * len(number) + 3, (y0 + y1 - high) // 2
         near = [(x0 - wide - 2, top, -8, 0), (x1 + 2, top, 8, 0), (x0, y0 - high - 2, 0, -4), (x0, y1 + 2, 0, 4)]
         outside = [(x0, y, 0, 0) for gap in (8, 11, 14) for y in (y1 + gap, y0 - high - gap)]
-        for x, y, dx, dy in near + outside:
+        for x, y, dx, dy in [] if text and NUMERIC.fullmatch(text) else near + outside:
             area = (x + min(dx, 0), y + min(dy, 0), x + wide + max(dx, 0), y + high + max(dy, 0))
             if area[0] < 0 or area[1] < 0 or area[2] > out.width or area[3] > out.height: continue
             low, bright = out.crop(area).convert("L").getextrema()
             if bright - low > 40: continue  # đè lên chữ, ô tích, đường kẻ đậm hoặc số khác  # pyright: ignore[reportOperatorIssue]
-            pen.rectangle((x, y, x + wide - 1, y + high - 1), fill="yellow"); pen.text((x + 2, y - 1), number, fill="red", font=font)
-            marks[number] = ((x0 + x1) // 2, (y0 + y1) // 2, text)
+            pen.rectangle((x, y, x + wide - 1, y + high - 1), fill="yellow" if text else "cyan"); pen.text((x + 2, y - 1), number, fill="red", font=font)
+            marks[number], drawn = center, drawn + 1
             break
+        else: marks[f"~{len(marks)}"] = center
     return out, marks
 
 

@@ -33,9 +33,9 @@ def normalize(path: Path):
 
 
 def writes(path: Path) -> list[str]:
-    """Thay đổi trong cơ sở dữ liệu của phần mềm. Bỏ nhật ký, mã tự tăng, giờ ghi và ghi chú tự do vì mỗi lượt một khác; ghi chú là một mã (YC-900) thì giữ."""
+    """Thay đổi trong cơ sở dữ liệu của phần mềm. Bỏ nhật ký, mã tự tăng, giờ ghi và chữ tự do (ghi chú, lý do đóng) vì mỗi lượt một khác; chữ đó là một mã (YC-900) thì giữ."""
     def wanted(op: str, key: str, value) -> bool:
-        if key == "note": return bool(re.fullmatch(r"[A-ZĐ]+-\d+", str(value or "").strip()))
+        if key in ("note", "close_reason"): return bool(re.fullmatch(r"[A-ZĐ]+-\d+", str(value or "").strip()))
         return not key.endswith("_at") and not (op == "insert" and key in ("id", "slip_id"))
     found = []
     for line in path.read_text(encoding="utf-8").splitlines():

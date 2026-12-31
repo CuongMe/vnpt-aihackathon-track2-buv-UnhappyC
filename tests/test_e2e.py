@@ -72,6 +72,27 @@ class EndToEnd(unittest.IsolatedAsyncioTestCase):
         self.assertIn("đã qua bước xác nhận", results[2]); self.assertIn("không gửi lại", results[3])
         self.assertEqual([(r["table"], r["row"]["amount"]) for r in map(json.loads, diff.splitlines()) if r.get("table") == "refunds"], [("refunds", 1890000)])
 
+    async def test_empty_order(self):
+        """Lỗi thật đã gặp (r226): form tạo đơn chỉ có mã khách nên đơn ra trống. Harness báo form thêm hàng của đúng đơn đó; thêm rồi thì hết báo và cơ sở dữ liệu có dòng hàng."""
+        make = "import re\nsave_json([{'url': '/admin/orders/new', 'data': {'customer_id': 'KH-204', 'note': ''}}], 'posts')"
+        fill = "rows = [r for r in collect_table('http://shop.local:8080/admin/orders') if 'KH-204' in str(r) or 'Bắc Hải' in str(r)]\nurl = max(r['_url'] for r in rows)\nform = next(f for f in fetch_page(url)['forms'] if f['action'].endswith('/items'))\nsave_json([{'url': form['action'], 'data': {'sku': 'MIN-CN2900', 'qty': '3', 'price': '3696000'}}], 'posts')"
+        post = step("post_requests", requests_file="posts.json", expected_count=1)
+
+        async def check(env): return (await env.exec("python3 /srv/app.py export-diff", service="shop")).stdout
+        _, trajectory, diff, _ = await self.play("d5.don-hang-b2b.s0101", [step("run_code", code=make), post, post, post, post, DONE, step("run_code", code=fill), post, post] + [DONE] * 4, check=check)
+        results = [r.content for s in trajectory.steps if s.observation for r in s.observation.results]
+        said = [("còn trống" in text or "còn TRỐNG" in text) for text in results]; self.assertIn("/items", next(text for text in results if "còn trống" in text))
+        self.assertEqual((said[0], any(said), said[-1]), (False, True, False), results); self.assertIn("MIN-CN2900", diff)
+
+    async def test_unsent_at_the_end(self):
+        """Lỗi thật đã gặp (b0002): hết lượt ngay sau bản xem trước. Harness gửi nốt đúng bộ đó, ghi thật vào cơ sở dữ liệu và để lại dấu trong trajectory."""
+        make = "save_json([{'url': '/quan-ly/hoan-tien/lap', 'data': {'ma_don': 'DH-10312', 'ma_hang': 'NC-AF55', 'so_tien': 1890000, 'ly_do': 'Hàng lỗi', 'ghi_chu': 'YC-900'}}], 'posts')"
+
+        async def check(env): return (await env.exec("python3 /srv/app.py export-diff", service="shop")).stdout
+        with mock.patch.object(config, "MAX_STEPS", 2): fake, trajectory, diff, context = await self.play("d6.hoan-tien.s0101", [step("run_code", code=make), step("post_requests", requests_file="posts.json", expected_count=1)], check=check)
+        self.assertEqual([r["row"]["amount"] for r in map(json.loads, diff.splitlines()) if r.get("table") == "refunds"], [1890000])
+        self.assertEqual(len(fake.requests), 2); self.assertFalse(context.metadata["finished"]); self.assertIn("harness gửi bộ yêu cầu", str(trajectory.steps[-1].message))
+
     async def test_rule_sheet(self):
         """Lỗi thật đã gặp (d1): model chỉ áp quy tắc chuyển kỳ một chiều. V Pro lập phiếu trước lượt đầu; `from tools import ...` mà model hay viết cũng chạy."""
         code = "from tools import fetch_page, to_int\nprint(fetch_page('http://shop.local:8080/admin')['status'], to_int('1.250.000 ₫'))"

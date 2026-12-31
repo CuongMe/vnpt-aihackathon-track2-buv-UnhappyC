@@ -137,6 +137,7 @@ class Helpers(unittest.TestCase):
         with mock.patch.object(helpers, "request", request):
             replies |= {"first": ask("<input type='hidden' name='ok' value='1'>"), "done": "<h1>Danh sách</h1><form method='post'><input name='ma'></form>"}
             done = helpers.send_requests([{"url": "http://a/lap", "data": {"ma": "A", "tien": 5}}]); self.assertEqual((sent[-1], len(sent), done[0]["pending"]), ({"ma": "A", "tien": 5, "ok": "1"}, 2, False)); self.assertIn("đã qua bước xác nhận", done[0]["message"])
+            replies["done"] = "<h1>Đơn DH-9</h1><table><tr><th>SKU</th></tr></table><form method='post' action='/don/DH-9/items'><input name='sku'><button>Thêm</button></form>"; self.assertIn("/don/DH-9/items", helpers.send_requests([{"url": "http://a/lap", "data": {"ma": "A", "tien": 5}}])[0]["hollow"]); sent.pop(); sent.pop()
             replies["first"] = ask("<input type='text' name='mat_khau' value=''>"); done = helpers.send_requests([{"url": "http://a/lap", "data": {"ma": "A", "tien": 5}}] * 2); self.assertEqual((len(sent), len(done), done[0]["pending"]), (3, 1, True))  # không hiểu thì báo chưa ghi và dừng
 
 
@@ -347,6 +348,21 @@ class WebWrites(unittest.IsolatedAsyncioTestCase):
         self.box.step += 1
         return await self.box.post_requests("p.json", len(letters))
 
+    async def test_hollow_record(self):
+        """Lỗi thật đã gặp (r226): form tạo đơn chỉ có mã khách, model gửi xong kết thúc luôn nên ba đơn không có mặt hàng nào. Đơn vừa tạo còn trống thì báo kèm form cần điền, và finish nhắc một lần; điền rồi, hoặc trang không phải của bản ghi vừa tạo, thì thôi."""
+        order, what = "http://a:1/don/DH-9", "bảng 'Đơn' 0 dòng; form POST http://a:1/don/DH-9/items | sku"
+
+        async def send(url: str, page: str, hollow: str) -> tools.Result:
+            async def helper(function, seconds=60, **payload): return [{"index": 0, "status": 200, "url": page, "message": "", "pending": False, "hollow": hollow}]
+            self.box.helper, self.items, self.box.previews = helper, [{"url": url, "data": {"x": str(self.box.step)}}], {1, 2}; self.box.step += 1
+            return await self.box.post_requests("p.json", 1)
+        for url, page in (("http://a:1/thu/gui", "http://a:1/thu"), (f"{order}/huy", order)): self.assertNotIn("còn trống", (await send(url, page, what)).body, page)
+        made = await send("http://a:1/don/moi", order, what); self.assertIn(what, made.body); self.assertEqual((made.status, made.next), ("ok", prompts.HOLLOW))
+        with mock.patch.object(checks, "check_outputs", mock.AsyncMock(side_effect=lambda *_: [])):
+            ended = await self.box.finish("xong"); self.assertFalse(ended.done); self.assertIn(what, ended.body); again = await self.box.finish("xong"); self.assertTrue(again.done, again.body)
+        filled = await send(f"{order}/items", order, ""); self.assertNotIn("còn trống", filled.body); self.assertEqual(self.box.hollow, {})
+        self.box.hollow, self.box.previews, self.box.seconds_left = {order: what}, {1}, lambda: 120; self.items = [{"url": f"{order}/lines", "data": {"sku": "S1"}}]; self.assertEqual((await self.box.post_requests("p.json", 1)).status, "ok")  # sắp hết giờ thì không xem trước lần hai
+
     async def test_unopened_file(self):
         """Còn tệp trên web chưa mở thì báo ngay ở lần xem trước, một lần; tên tệp đã hiện trong danh sách không được tính là đã đọc."""
         self.box.web_files = {"http://a:1/tep/lich_ban.pdf": "lich_ban.pdf", "http://a:1/tep/b.pdf": "b.pdf"}; self.opened = "b.pdf\n"; self.box.seen_text = "Đính kèm: lich_ban.pdf"
@@ -375,6 +391,18 @@ class WebWrites(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.post(("d@x.vn", "8h"))).status, "ok"); self.assertEqual(len(self.sent), 4)
         held = await self.post(("a@x.vn", "10h"), ("e@x.vn", "8h")); self.assertEqual((held.status, len(self.sent)), ("warning", 4)); self.assertIn("mục 1", held.body); self.assertNotIn("mục 2", held.body); self.assertIn("8h", held.body); self.assertIn("lần HAI", held.next)
         self.assertEqual((await self.post(("a@x.vn", "10h"), ("e@x.vn", "8h"))).status, "ok"); self.assertEqual(len(self.sent), 6)  # model vẫn quyết gửi thì gửi
+
+    async def test_unsent_requests(self):
+        """Lỗi thật đã gặp (b0002): năm đề soạn xong yêu cầu, xem trước rồi hết giờ mà chưa gửi. Hết giờ thì gửi đúng bộ đã xem; tệp đã đổi, hoặc là lần ghi thứ hai cho cùng đối tượng, thì không tự gửi."""
+        await self.post(("a@x.vn", "8h")); self.assertTrue(self.box.pending and self.box.look); self.assertEqual(self.sent, [])
+        self.items[0]["data"]["body"] = "9h"; held = await self.box.send_pending(); assert held; self.assertIn("không tự gửi", held.summary); self.assertEqual((self.sent, self.box.pending), ([], {}))
+        await self.post(("b@x.vn", "8h")); done = await self.box.send_pending(); assert done; self.assertEqual((done.status, len(self.sent)), ("ok", 1)); self.assertIsNone(await self.box.send_pending())
+        self.items = [{"url": "http://a:1/mail/send", "data": {"to": "b@x.vn", "body": "khác"}}]; self.box.step += 1; self.assertIn("lần HAI", (await self.box.post_requests("p.json", 1)).next); self.assertEqual(self.box.pending, {})
+
+    async def test_unsent_requests_at_finish(self):
+        with mock.patch.object(checks, "check_outputs", mock.AsyncMock(side_effect=lambda *_: [])):
+            await self.post(("a@x.vn", "8h")); asked = await self.box.finish(""); self.assertIn("CHƯA GỬI", asked.body); self.assertEqual(self.sent, [])
+            self.box.seconds_left = lambda: 60; self.assertTrue((await self.box.finish("")).done); self.assertEqual(len(self.sent), 1)
 
     async def test_review_after_sending(self):
         """Đã ghi web thì lần soát cuối chỉ nói về tệp kết quả, kèm danh sách đã ghi; chưa ghi gì thì soát như cũ."""
@@ -501,6 +529,33 @@ class History(LoopCase):
             for text in (json.dumps(fake.requests[3]["messages"], ensure_ascii=False), "\n".join(loop.history)): self.assertEqual("07/06/2026" in text, bool(reasoning))
 
 
+class Reminders(LoopCase):
+    async def test_pro_checks_before_sending(self):
+        """Ngay sau bản xem trước, đúng một lượt giao V Pro soát; chưa gửi sau hai bước thì nhắc."""
+        with FakeGateway([{"calls": [("run_code", NOTE | {"code": "print(1)"})]}] * 4) as fake:
+            loop = self.loop(fake, mode="web"); await loop.step()
+            loop.tools.look, loop.tools.pending = True, {"file": "/tmp/work/p.json", "count": 3, "seen": "x", "step": 1}
+            for _ in range(3): await loop.step()
+        self.assertEqual([b["model"].rpartition("-")[2] for b in fake.requests], ["swift", "pro", "swift", "swift"])
+        texts = [[m["content"] for m in b["messages"] if m["role"] == "tool"][-1] for b in fake.requests[1:]]
+        self.assertEqual(["CHƯA GỬI" in t for t in texts], [False, False, True])
+
+    async def test_draft_is_sent(self):
+        """Lỗi thật đã gặp (r224, r225): tệp yêu cầu dựng xong từ giây 85 mà tới hết giờ vẫn chưa gọi post_requests. Sắp hết giờ mà chưa ghi gì cũng nhắc."""
+        for code, want in (('save_json(ds, "requests")', True), ("with open('/tmp/work/requests.json', 'w') as f: json.dump(ds, f)", True), ("ds = json.load(open('/tmp/work/requests.json'))", False), ('save_json(thu, "mail_details")', False)): self.assertEqual(bool(tools.DRAFT.search(code)), want, code)
+        with FakeGateway([{"calls": [("run_code", NOTE | {"code": "print(1)"})]}] * 3) as fake:
+            loop = self.loop(fake, mode="web"); self.assertEqual(loop.reminder(), ""); loop.tools.drafted = 1; await loop.step(); self.assertIn("CHƯA được gửi", loop.turns[-1].replies[0]["content"])
+            loop.tools.drafted, loop.left = 0, lambda: 280; self.assertEqual(loop.reminder(), prompts.WRITE_SOON); loop.tools.ledger = {"a": {"state": "ok"}}; self.assertEqual(loop.reminder(), "")
+
+    async def test_written_result(self):
+        """Kết quả đã ghi mà cứ kiểm lại thì nhắc kết thúc; vừa ghi xong thì chưa nhắc."""
+        with FakeGateway([{"calls": [("run_code", NOTE | {"code": "print(1)"})]}] * 4) as fake:
+            loop = self.loop(fake); loop.tools.written = 1
+            for _ in range(4): await loop.step()
+        last = [m["content"] for m in fake.requests[3]["messages"] if m["role"] == "tool"]
+        self.assertEqual(["đã ghi từ bước 1" in t for t in last], [False, False, True])
+
+
 class SmallFixes(unittest.IsolatedAsyncioTestCase):
     @staticmethod
     def box(env, mode: str) -> tools.Tools: return tools.Tools(env, mode, checks.build_contract(""), "", gateway("http://x"), lambda: 500, Path(tempfile.mkdtemp()))
@@ -540,18 +595,17 @@ class SmallFixes(unittest.IsolatedAsyncioTestCase):
         box = self.box(mock.Mock(download_file=mock.AsyncMock(side_effect=lambda source, target: shots.pop(0).save(target))), "gui_api")
         box.helper = mock.AsyncMock(return_value={"done": 1, "total": 1, "error": ""})  # type: ignore[method-assign]
         click = {"type": "click", "x": 276, "y": 308}  # liên kết quy chế nằm ở điểm ảnh x 244-457, y 212-228
-        self.assertIn("chưa xem màn hình", (await box.gui_action([click])).summary); await box.gui_action([])
+        early = await box.gui_action([click]); self.assertIn("CHƯA làm", early.summary); self.assertTrue(early.images); self.assertEqual(box.helper.await_args.kwargs["actions"], [])  # chưa có ảnh thì chụp luôn  # type: ignore[union-attr]
         self.assertEqual((await box.gui_action([click])).status, "ok")
         self.assertEqual(box.helper.await_args.kwargs["actions"], [{"type": "click", "x": 353, "y": 222}])  # type: ignore[union-attr]
         again = await box.gui_action([click]); self.assertEqual(again.status, "error"); self.assertIn("KHÔNG đổi", again.summary); self.assertTrue(again.images)
         for calm in ([], [{"type": "wait", "seconds": 1}]): self.assertEqual((await box.gui_action(calm)).status, "ok")
         calls = box.helper.await_count
-        self.assertIn("ngoài 0..1000", (await box.gui_action([{"type": "click", "x": 1100, "y": 300}])).summary); self.assertEqual(box.helper.await_count, calls)
-
+        self.assertIn("ngoài 0..1000", (await box.gui_action([{"type": "click", "x": 1300, "y": 300}])).summary); self.assertEqual(box.helper.await_count, calls)
 
     async def test_marks_and_loops(self):
-        """Lỗi thật đã gặp (b0001): bấm lệch một dòng rồi lặp A, B, A, B bằng đúng các cú bấm cũ. Bấm theo số thì trúng giữa chữ; làm lại y hệt trên màn hình cũ thì không chạy."""
-        shots = [Image.new("RGB", (1280, 720), color) for color in ("white", "gray", "white")]
+        """Lỗi thật đã gặp (b0001): bấm lệch một dòng rồi lặp A, B, A, B bằng đúng các cú bấm cũ. Bấm theo số thì trúng giữa chữ. Lỗi ngược lại (b0002, r225): chặn cả cú bấm có tác dụng làm hỏng hàng chục lần chuyển thẻ hợp lệ, nên chỉ nhắc; cú bấm không ăn thì mới chặn."""
+        shots = [Image.new("RGB", (1280, 720), color) for color in ("white", "gray", "white", "gray", "white", "gray", "gray")]
         box = self.box(mock.Mock(download_file=mock.AsyncMock(side_effect=lambda source, target: shots.pop(0).save(target))), "gui_api")
         box.helper = mock.AsyncMock(return_value={"done": 1, "total": 1, "error": "", "title": "Phiếu PC-4442"})  # type: ignore[method-assign]
         sent = lambda: box.helper.await_args.kwargs["actions"]  # type: ignore[union-attr]
@@ -559,22 +613,202 @@ class SmallFixes(unittest.IsolatedAsyncioTestCase):
             await box.gui_action([]); opened = await box.gui_action([{"type": "click", "mark": 1}])
             self.assertEqual(sent(), [{"type": "click", "x": 130, "y": 206}]); self.assertIn("bấm chữ 'PC-4442'", opened.summary); self.assertIn("cửa sổ: Phiếu PC-4442", opened.summary)
             await box.gui_action([{"type": "click", "mark": 1, "x": 500}]); self.assertEqual(sent(), [{"type": "click", "x": 640, "y": 206}])  # ô trống cùng hàng với nhãn
-            calls = box.helper.await_count; again = await box.gui_action([{"type": "click", "mark": 1}])
-            self.assertEqual((again.status, box.helper.await_count), ("error", calls)); self.assertIn("CHƯA làm", again.summary); self.assertIn("Phiếu PC-4442", again.summary); self.assertTrue(again.images)
-            self.assertIn("không có số 9", (await box.gui_action([{"type": "click", "mark": 9}])).summary); self.assertIn("không nhận mark", (await box.gui_action([{"type": "type", "mark": 1, "text": "a"}])).summary)
+            await box.gui_action([{"type": "click", "mark": 1}]); await box.gui_action([{"type": "click", "mark": 1, "x": 500}]); third = await box.gui_action([{"type": "click", "mark": 1}]); self.assertEqual((third.status, third.next), ("ok", prompts.OPENED_AGAIN))
+            await box.gui_action([{"type": "click", "mark": 1}]); calls = box.helper.await_count; again = await box.gui_action([{"type": "click", "mark": 1}])
+            self.assertEqual((again.status, box.helper.await_count), ("error", calls)); self.assertIn("CHƯA làm", again.summary); self.assertIn("màn hình không đổi", again.summary); self.assertTrue(again.images)
+            self.assertIn("không có số 9", (await box.gui_action([{"type": "click", "mark": 9}])).summary); self.assertIn("không nhận mark", (await box.gui_action([{"type": "key", "mark": 1, "keys": ["Tab"]}])).summary)
 
     async def test_label_must_match(self):
-        """Lỗi thật đã gặp (g1, g2): model bấm nhầm số của chữ khác. Chữ định bấm không khớp thì chưa bấm và báo số đúng."""
+        """Lỗi thật đã gặp (g1, g2): model bấm nhầm số của chữ khác. Số và chữ lệch nhau thì bấm theo chữ; màn hình không có chữ đó thì chưa bấm."""
         words = {"1": (10, 10, "Mã lý do khi từ chối"), "2": (20, 20, "Duyệt phiếu"), "3": (30, 30, "Không duyệt"), "4": (40, 40, "PC-4441"), "5": (50, 50, "PC-4442 Hoàng Hồng Hạnh"), "6": (60, 60, "Châm sóc k")}
         for label, want in (("Duyệt phiếu", ["2"]), ("duyet phieu", ["2"]), ("Không duyệt", ["3"]), ("Duyệt", ["2"]), ("PC-4442", ["5"]), ("PC-4443", []), ("Chăm sóc khách", ["6"]), ("Xác nhận", [])): self.assertEqual(documents.find_marks(label, words), want, label)
         box = self.box(mock.Mock(download_file=mock.AsyncMock(side_effect=lambda source, target: Image.new("RGB", (1280, 720), "white").save(target))), "gui_api")
         box.helper = mock.AsyncMock(return_value={"done": 1, "total": 1, "error": ""})  # type: ignore[method-assign]
         with mock.patch.object(documents, "find_labels", return_value=[("Duyệt phiếu", (100, 200, 160, 212)), ("Không duyệt", (300, 200, 360, 212))]):
             await box.gui_action([]); calls = box.helper.await_count
-            wrong = await box.gui_action([{"type": "click", "mark": 2, "label": "Duyệt phiếu"}])
-            self.assertEqual((wrong.status, box.helper.await_count), ("error", calls)); self.assertIn("mang số 1", wrong.next)
-            await box.gui_action([{"type": "click", "mark": 1, "label": "Duyệt phiếu"}]); self.assertEqual(box.helper.await_args.kwargs["actions"], [{"type": "click", "x": 130, "y": 206}])  # type: ignore[union-attr]
+            wrong = await box.gui_action([{"type": "click", "mark": 2, "label": "Xác nhận"}])
+            self.assertEqual((wrong.status, box.helper.await_count), ("error", calls)); self.assertIn("không có chữ", wrong.summary)
+            await box.gui_action([{"type": "click", "mark": 2, "label": "Duyệt phiếu"}]); self.assertEqual(box.helper.await_args.kwargs["actions"], [{"type": "click", "x": 130, "y": 206}])  # type: ignore[union-attr]
             await box.gui_action([{"type": "click", "mark": 1, "x": 500, "label": "ô ghi chú"}]); self.assertEqual(box.helper.await_args.kwargs["actions"], [{"type": "click", "x": 640, "y": 206}])  # type: ignore[union-attr]
+
+    def aimed(self, action: dict, *labels: tuple[str, tuple]) -> tuple | str:
+        """Điểm ảnh sẽ bấm, hoặc câu báo lại."""
+        box = self.box(None, "gui_x"); box.screen = Image.new("RGB", (1000, 1000), "white")
+        with mock.patch.object(documents, "find_labels", return_value=list(labels)): box.marks = documents.number_labels(box.screen)[1]
+        got = box.aim({"type": "click", **action})
+        return got.summary if isinstance(got, tools.Result) else (round(got[0].get("x", -1)), round(got[0].get("y", -1)))
+
+    def test_click_by_text(self):
+        """Lỗi thật đã gặp (b0002): 174 trong 904 thao tác bị từ chối vì số và chữ lệch nhau. Giờ chỉ cần chữ."""
+        row, amount, title, button = ("PC-4442 Hoàng Hồng Hạnh", (100, 200, 330, 212)), ("5.790.000", (500, 200, 570, 212)), ("Duyệt phiếu chi nội bộ", (100, 20, 300, 32)), ("Duyệt phiếu", (100, 400, 180, 412))
+        page = (row, amount, title, button)
+        self.assertEqual(self.aimed({"label": "Duyệt phiếu"}, *page), (140, 406)); self.assertEqual(self.aimed({"label": "nút Duyệt phiếu"}, *page), (140, 406))
+        self.assertEqual(self.aimed({"label": "5.790.000"}, *page), (535, 206))  # số liệu không vẽ số nhưng vẫn bấm được
+        x, y = self.aimed({"label": "PC-4442"}, *page); self.assertTrue(100 < x < 175 and y == 206, x)  # đúng đoạn chữ mã, không phải giữa dòng
+        self.assertEqual(self.aimed({"label": "PC-4442", "x": 800}, *page), (800, 206)); self.assertEqual(self.aimed({"x": 10, "y": 20}, *page), (10, 20))
+        for point in ({"x": 700, "y": 410}, {"x": 90, "y": 250}): self.assertEqual(self.aimed({"label": "Duyệt phiếu"} | point, *page), (700, 406) if point["x"] == 700 else (140, 406))  # cùng hàng nhãn là ô bên cạnh; lệch hàng là model ước lượng sai
+        for label, text in (("PC-4443", "không có chữ"), ("Duyệt", "chưa rõ"), ("ô Duyệt phiếu", "là nhãn")): self.assertIn(text, self.aimed({"label": label}, *page), label)
+        twice = (("Từ chối", (100, 100, 150, 112)), ("Từ chối", (100, 300, 150, 312)))
+        self.assertIn("chưa rõ", self.aimed({"label": "Từ chối"}, *twice)); self.assertEqual(self.aimed({"label": "Từ chối", "mark": 2}, *twice), (125, 306))
+        self.assertEqual(self.aimed({"label": "ô nhập tỷ suất", "mark": 1}, ("L_]", (700, 500, 900, 512))), (800, 506))  # khung ô trống OCR đọc ra ký tự rác thì tin số
+
+    @unittest.skipUnless(shutil.which("tesseract"), "máy không có tesseract, phép thử này chạy trong image")
+    def test_menu_is_split(self):
+        """Lỗi thật đã gặp (b0002): OCR gộp cả thanh menu thành một cụm nên bấm "Hop thu" lại rơi vào mục ở giữa."""
+        screen = Image.new("RGB", (900, 200), "white"); ImageDraw.Draw(screen).text((40, 80), "Ho tro khach  |  Don hang  |  Hop thu", fill="black", font_size=20)
+        marks = documents.number_labels(screen)[1]; found = documents.find_marks("Hop thu", marks)
+        self.assertEqual(len(found), 1); self.assertGreater(marks[found[0]][0], 300); self.assertEqual(documents.plain(marks[found[0]][-1]), "hopthu")
+
+    async def test_typed_text_must_show(self):
+        """Lỗi thật đã gặp (b0002): bấm vào nhãn "Nội dung" rồi gõ cả bức thư, chữ mất hết mà không ai báo, lặp năm lần."""
+        shots = [Image.new("RGB", (1280, 720), color) for color in ("white", "gray", "white", "gray")]
+        box = self.box(mock.Mock(download_file=mock.AsyncMock(side_effect=lambda source, target: shots.pop(0).save(target))), "gui_x")
+        box.helper = mock.AsyncMock(return_value={"done": 2, "total": 2, "error": ""})  # type: ignore[method-assign]
+        for seen, extra, want in (("Nội dung", [], "warning"), ("Kết quả cập nhât: CHAP_NHAN", [], "ok"), ("Nội dung", [{"type": "key", "keys": ["Return"]}], "ok")):
+            with mock.patch.object(documents, "find_labels", return_value=[(seen, (100, 200, 160, 212))]):
+                if not box.screen: await box.gui_action([])
+                result = await box.gui_action([{"type": "click", "x": 100, "y": 100}, {"type": "type", "text": "Kết quả cập nhật: CHAP_NHAN"}, *extra])
+            self.assertEqual(result.status, want, (seen, extra))
+
+    @staticmethod
+    def form(value: str = "") -> Image.Image:
+        """Màn hình của lỗi thật (r224): tiêu đề trùng chữ với nút, ô nhập trống nằm cạnh nhãn."""
+        screen = Image.new("RGB", (1280, 720), "white"); pen = ImageDraw.Draw(screen)
+        for at, text, size in (((8, 190), "DUYET PHIEU", 26), ((8, 330), "MA LY DO", 16), ((400, 600), "HOP PHEP", 16)): pen.text(at, text, fill="black", font_size=size)
+        for box, text in (((8, 240, 130, 264), "DUYET PHIEU"), ((100, 326, 300, 350), value)): pen.rectangle(box, outline="#555", fill="#efefef" if box[0] == 8 else "white"); pen.text((box[0] + 10, box[1] + 5), text, fill="black", font_size=14)
+        return screen
+
+    def test_boxes(self):
+        """Nút và ô nhập đứng riêng, ô bảng thì dính nhau; ô trống mang tên nhãn bên trái."""
+        screen = self.form(); pen = ImageDraw.Draw(screen)
+        for x in (500, 600, 700): pen.rectangle((x, 400, x + 100, 424), outline="#999")
+        found = documents.find_boxes(screen); self.assertEqual([b[1] for b, alone in found.items() if alone], [241, 327], found); self.assertEqual(sum(b[1] == 401 for b in found), 3, found)
+        with mock.patch.object(documents, "find_labels", return_value=[("MA LY DO", (8, 330, 82, 346))]): marks = documents.number_labels(screen)[1]
+        self.assertEqual([m.names for m in marks.values() if m.box and not m.text and m.names], [("MA LY DO",)])
+
+    def test_stacked_fields(self):
+        """Lỗi thật đã gặp (r226): hai ô nhập xếp chồng cách nhau vài điểm ảnh, khe hở ghép với một ô thành khung giả nên cả hai bị coi là ô của bảng, mất số và mất nhãn. Ô bảng thật thì vẫn dính nhau."""
+        for gap, alone in ((3, True), (6, True), (8, True), (10, True), (20, True), (0, False)):
+            screen = Image.new("RGB", (1280, 720), "white"); pen = ImageDraw.Draw(screen)
+            for i in range(4): pen.rectangle((444, 394 + i * (30 + gap), 804, 424 + i * (30 + gap)), outline="#767676")
+            found = documents.find_boxes(screen); self.assertEqual((len(found), set(found.values())), (4, {alone}), (gap, found))
+
+    @unittest.skipUnless(shutil.which("tesseract"), "máy không có tesseract, phép thử này chạy trong image")
+    def test_button_over_heading(self):
+        """Lỗi thật đã gặp (r224): bấm "Duyệt phiếu" luôn rơi vào tiêu đề nên phiếu không bao giờ được duyệt; ô trống thì không có cách nào gọi tên."""
+        box = self.box(None, "gui_x"); box.screen = self.form(); box.marks = documents.number_labels(box.screen)[1]
+        def spot(action: dict, typing: bool = False) -> tuple:
+            got = box.aim(action, typing); assert isinstance(got, tuple), got
+            return round(got[0]["x"] * 1.28), round(got[0]["y"] * 0.72)
+        x, y = spot({"type": "click", "label": "Duyệt phiếu"}); self.assertTrue(8 < x < 130 and 240 < y < 264, (x, y))
+        for action in ({"label": "Mã lý do"}, {"label": "Mã lý do", "x": 150}, {"label": "ô Mã lý do"}):
+            x, y = spot({"type": "click", **action}, True); self.assertTrue(100 < x < 300 and 326 < y < 350, (action, x, y))
+
+    async def screens(self, *shots: Image.Image, mode: str = "gui_x"):
+        """Bộ công cụ với các ảnh chụp cho trước, đã xem ảnh đầu tiên."""
+        left = list(shots); box = self.box(mock.Mock(download_file=mock.AsyncMock(side_effect=lambda source, target: left.pop(0).save(target))), mode)
+        box.helper = mock.AsyncMock(return_value={"done": 1, "total": 1, "error": "", "title": ""})  # type: ignore[method-assign]
+        await box.gui_action([])
+        return box
+
+    @unittest.skipUnless(shutil.which("tesseract"), "máy không có tesseract, phép thử này chạy trong image")
+    async def test_type_into_field(self):
+        """Lỗi thật đã gặp (r224): HET_PHEP gõ trượt ô mà harness vẫn báo ổn, vì chữ "phép" có ở chỗ khác. Giờ gõ kèm nhãn và đọc lại đúng ô đó."""
+        for value, want in (("HETPHEP", "ok"), ("", "warning")):
+            shot = self.form(value); ImageDraw.Draw(shot).rectangle((900, 60, 960, 90), fill="red"); box = await self.screens(self.form(), shot); result = await box.gui_action([{"type": "type", "label": "Mã lý do", "text": "HET_PHEP"}])
+            sent = box.helper.await_args.kwargs["actions"]; self.assertEqual([a["type"] for a in sent], ["click", "key", "type"]); self.assertTrue(100 < sent[0]["x"] < 300 and 326 < sent[0]["y"] < 350, sent)  # type: ignore[union-attr]
+            self.assertEqual(result.status, want, result.text())
+        box = await self.screens(self.form()); self.assertIn("không thấy ô nhập", (await box.gui_action([{"type": "type", "label": "HOP PHEP", "text": "abc"}])).summary)
+
+    async def test_pixels_or_thousandths(self):
+        """Lỗi thật đã gặp (r224): model đưa điểm ảnh, harness hiểu là phần nghìn nên bấm vào hàng khác năm phút liền."""
+        with mock.patch.object(documents, "find_labels", return_value=[]):
+            box = await self.screens(*[self.form()] * 5)
+            for point, want in (((200, 338), (200, 338)), ((60, 350), (77, 252)), ((900, 900), (1152, 648)), ((1100, 300), (1100, 300))):  # trúng ô nếu là điểm ảnh; trúng nút nếu là phần nghìn; không trúng gì; vượt 1000
+                box.tried.clear(); await box.gui_action([{"type": "click", "x": point[0], "y": point[1]}]); sent = box.helper.await_args.kwargs["actions"][0]  # type: ignore[union-attr]
+                self.assertTrue(abs(sent["x"] - want[0]) <= 1 and abs(sent["y"] - want[1]) <= 1, (point, sent))
+
+    async def test_loose_actions(self):
+        """Lệch khuôn thì sửa chứ không bỏ lượt: region trong thao tác, triple_click, key thay cho type; cuộn không quá một màn hình."""
+        with mock.patch.object(documents, "find_labels", return_value=[]):
+            box = await self.screens(*[self.form()] * 4)
+            zoom = await box.gui_action([{"type": "wait", "seconds": 0.1}, {"region": [0, 0, 500, 500], "actions": []}]); self.assertIn("phóng to", zoom.summary)
+            await box.gui_action([{"type": "triple_click", "x": 500, "y": 900}, {"key": ["ctrl", "c"]}, {"type": "scroll", "dy": 10}])
+        self.assertEqual([(a["type"], a.get("dy")) for a in box.helper.await_args.kwargs["actions"]], [("double_click", None), ("click", None), ("key", None), ("scroll", config.SCROLL_STEPS)])  # type: ignore[union-attr]
+
+    async def test_click_without_effect(self):
+        """Chỉ con trỏ chuột di chuyển thì không được báo là đã làm xong."""
+        def at(x: int, y: int) -> Image.Image: screen = self.form(); ImageDraw.Draw(screen).polygon(((x, y), (x, y + 16), (x + 11, y + 11)), fill="black"); return screen
+        with mock.patch.object(documents, "find_labels", return_value=[]):
+            box = await self.screens(self.form(), at(640, 360), at(128, 648)); await box.gui_action([{"type": "click", "x": 500, "y": 500}])
+            result = await box.gui_action([{"type": "click", "x": 100, "y": 900}]); self.assertEqual(result.status, "warning"); self.assertIn("KHÔNG có tác dụng", result.summary)
+
+    def reasons(self, code: str): return mock.patch.object(documents, "find_labels", return_value=[("Mã lý do", (8, 330, 82, 346)), (code, (110, 332, 200, 344)), ("Từ chối", (18, 245, 100, 259)), ("Vũ Mỹ Nga", (400, 600, 480, 616))])
+
+    async def test_reason_before_reject(self):
+        """Lỗi thật đã gặp (r224, r225): từ chối bằng mã lý do phần mềm chọn sẵn. Soát ở mọi bản ghi, mọi vị trí trong lần gọi; ô và note khớp nhau thì không tốn lượt nào."""
+        async def press(box, note: str, *labels: str): box.note = note; box.step += 1; before = box.helper.await_count; result = await box.gui_action([{"type": "click", "label": name} for name in labels]); return result.summary, box.helper.await_count - before
+        for note, held in (("Bấm Từ chối", True), ("cần chọn TRUNG_CA_TRUC trước", True), ("ô là HET_NGAY_PHEP, đúng ra TRUNG_CA_TRUC", True), ("mã HET_NGAY_PHEP đã đúng", False)):
+            with self.reasons("HET NGAY PHEP"):
+                box = await self.screens(*[self.form()] * 9); summary, sent = await press(box, note, "Từ chối"); self.assertEqual(("CHƯA bấm Từ chối" in summary, sent), (held, 0 if held else 1), note)
+                if held: self.assertIn("HET NGAY PHEP", summary); self.assertEqual((await press(box, note, "Từ chối"))[1], 1, "đã nhắc rồi thì cho qua"); box.tried.clear(); self.assertEqual((await press(box, note, "Từ chối"))[1], 0, "bản ghi sau lại phải soát")
+        with self.reasons("HET_NGAY_PHEP"):
+            box = await self.screens(*[self.form()] * 9); summary, _ = await press(box, "mã HET_NGAY_PHEP", "Vũ Mỹ Nga", "Từ chối")
+            self.assertIn("CHƯA bấm Từ chối", summary); self.assertEqual([a["x"] for a in box.helper.await_args.kwargs["actions"]], [440])  # chọn đơn rồi dừng để xem ô lý do của đơn đó  # type: ignore[union-attr]
+            box = await self.screens(*[self.form()] * 9); box.note = "mã HET_NGAY_PHEP"; await box.gui_action([{"type": "type", "label": "ô ghi chú", "x": 700, "y": 700, "text": "a"}, {"type": "click", "label": "Từ chối"}]); self.assertEqual(len(box.helper.await_args.kwargs["actions"]), 3)  # gõ ghi chú không làm đổi ô lý do  # type: ignore[union-attr]
+            box.step += 2; self.assertIn("CHƯA bấm", (await press(box, "", "Từ chối"))[0])  # sang đơn khác rồi thì không còn được miễn
+            box = await self.screens(*[self.form()] * 9); await press(box, "", "HET_NGAY_PHEP", "Từ chối"); self.assertEqual(len(box.helper.await_args.kwargs["actions"]), 2)  # vừa tự chọn mã  # type: ignore[union-attr]
+
+    def test_reason_read_with_its_label(self):
+        """Lỗi thật đã gặp (r225): máy đọc gộp nhãn và ô lý do thành một cụm, còn nút Từ chối đứng cạnh nhãn thì bị coi là ô lý do."""
+        box = self.box(None, "gui_x"); button = documents.Mark(520, 412, 78, (483, 400, 561, 427), ("Mã lý do khi từ chối: HET_NGAY_PHEP",), "Từ chối")
+        for text, want in (("Mã lý do khi từ chối: HET_NGAY_PHEP", "HET_NGAY_PHEP"), ("Mã lý do khi từ chối:", None), ("Lý do: Về quê có việc", None)): box.marks = {"1": button, "2": documents.Mark(200, 412, 300, None, (), text)}; self.assertEqual((box.reason_value() or "").strip() or None, want, text)
+
+    async def test_screen_copies(self):
+        """Lỗi thật đã gặp (r225): mở đi mở lại sáu phiếu, bốn báo giá vì ảnh chỉ còn hai lượt. Mỗi màn hình được chép một lần, giữ trọn khúc có dòng mới kể cả dòng trùng ở giữa."""
+        def page(code: str, money: str) -> list: return [(text, (x, y, x + 80, y + 14)) for y, line in ((100, ("Danh sách phiếu",)), (200, ("Số phiếu:", code)), (230, ("Ngày:", "26/10/2026")), (260, ("Số tiền:", money))) for x, text in zip((100, 300), line)]
+        pages = [page("PC-1", "5.000.000 đ"), page("PC-2", "7.000.000 đ"), page("PC-1", "5.000.000 đ")]
+        shots = [Image.new("RGB", (1280, 720), color) for color in ("white", "gray", "silver")]
+        with mock.patch.object(documents, "find_labels", side_effect=pages): box = await self.screens(*shots); await box.gui_action([{"type": "wait"}]); await box.gui_action([{"type": "wait"}])
+        self.assertEqual([copy.splitlines()[1:] for copy in box.copies], [["Danh sách phiếu", "Số phiếu: | PC-1", "Ngày: | 26/10/2026", "Số tiền: | 5.000.000 đ"], ["Số phiếu: | PC-2", "Ngày: | 26/10/2026", "Số tiền: | 7.000.000 đ"]])
+        self.assertIn("# Đã xem", prompts.first_message("đề", "", "", {}, "", [], "", [], "", (), box.copies)); self.assertNotIn("# Đã xem", prompts.first_message("đề", "", "", {}, "", [], "", [], ""))
+        box.marks = {str(n): documents.Mark(100, 100 + 20 * n, 80, None, (), f"dòng {n} " + "x" * 90) for n in range(25)}
+        with mock.patch.object(config, "COPY_CHARS", 2_000): box.copy_screen("Bảng dài"); self.assertEqual(len(box.copies), 1); self.assertIn("Bảng dài", box.copies[0])  # quá trần thì bỏ bản cũ nhất, luôn giữ bản mới
+
+    async def test_mail_must_be_saved(self):
+        """Lỗi thật đã gặp (r225): kết thúc mà chưa trả lời thư. Nhắc đúng một lần; thư đã lưu, hoặc đề không cần ghi gì, thì không nhắc."""
+        for instruction, saved, want in (("Trả lời đúng **1 thư** vào thư yêu cầu. Ghi `/app/output/a.json`.", {"lưu"}, "error"), ("Trả lời đúng **1 thư** vào thư yêu cầu.", {"lưu", "thư"}, "ok"), ("Duyệt các phiếu.", set(), "error"), ("Duyệt các phiếu.", {"lưu"}, "ok"), ("Đọc báo cáo rồi ghi `/app/output/a.json`; `POST /v1/action`: gửi 1 thao tác JSON.", set(), "ok")):
+            box = tools.Tools(None, "gui_x", checks.build_contract(instruction), instruction, gateway("http://x"), lambda: 500, Path(tempfile.mkdtemp())); box.saved = saved
+            with mock.patch.object(checks, "check_outputs", mock.AsyncMock(side_effect=lambda *_: [])): first, second = await box.finish(""), await box.finish("")
+            self.assertEqual((first.status, second.status), (want, "ok"), instruction); self.assertEqual(prompts.NOT_SAVED in first.body, want == "error")
+        with mock.patch.object(documents, "find_labels", return_value=[("Người nhận", (8, 330, 90, 346)), ("Lưu", (18, 245, 60, 259)), ("a@x.vn", (110, 332, 160, 344))]):
+            box = await self.screens(*[self.form("abc" * n) for n in range(3)]); await box.gui_action([{"type": "type", "label": "Người nhận", "text": "a@x.vn"}]); self.assertEqual(box.saved, set())
+            await box.gui_action([{"type": "click", "label": "Lưu"}]); self.assertEqual(box.saved, {"lưu", "thư"})
+
+    def test_rules_from_screen(self):
+        """Quy chế mở trên màn hình được chép lại một lần: màn hình cuộn chồng nhau không tạo dòng lặp, bản dài hơn được giữ."""
+        first = ["Điều 1. Phạm vi xét duyệt", "Điều 2. Dư nợ của khách là số tiền", "Điều 4. Hạn mức ghi ở trang khách"]
+        self.assertEqual(documents.merge_lines(first, ["Điều 2. Dư nợ của khách là số tiền còn phải thu", "Điều 3. Nợ quá hạn thì từ chối"]), [first[0], "Điều 2. Dư nợ của khách là số tiền còn phải thu", "Điều 3. Nợ quá hạn thì từ chối", first[2]])
+        self.assertIn("# Quy chế (harness chép", prompts.first_message("đề", "", "", {}, "", [], "", [], "", first)); self.assertNotIn("# Quy chế (harness chép", prompts.first_message("đề", "", "", {}, "", [], "", [], ""))
+        box = self.box(None, "gui_x")
+        with mock.patch.object(documents, "text_lines", return_value=[*first, "Điều 5. Thứ tự ưu tiên"]):
+            self.assertEqual(box.copy_screen_rules(self.form(), "Danh sách phiếu"), ""); self.assertIn("đã chép 4 dòng", box.copy_screen_rules(self.form(), "Quy chế bán chịu - Chromium"))
+        with mock.patch.object(documents, "text_lines", return_value=[]): self.assertIn("cuộn quá", box.copy_screen_rules(self.form(), "Quy chế bán chịu - Chromium"))
+        self.assertEqual(len(box.screen_rules), 4)
+
+    async def test_silent_errors_and_missing_pages(self):
+        """Lỗi thật đã gặp (b0002): code nuốt lỗi làm rơi 25 trong 84 dòng nhật ký; đoán địa chỉ web 404 hơn 50 lần."""
+        for code, want in (("try: f()\nexcept ValueError: pass", True), ("for a in b:\n  try: f()\n  except Exception: continue", True), ("def g():\n  try: return 1\n  except KeyError: return None", True), ("try: f()\nexcept ValueError as e: print(e)", False)): self.assertEqual(tools.swallows_errors(code), want, code)
+        box = self.box(None, "web"); box.execute = mock.AsyncMock(return_value=(0, "status 404", "/tmp/work/a.out"))  # type: ignore[method-assign]
+        hints = [(await box.run_code("print(1)")).next for _ in range(3)]
+        self.assertEqual([prompts.NOT_FOUND in h for h in hints], [False, False, True])
+
+    async def test_lost_sheets(self):
+        """Lỗi thật đã gặp (d2): ghi tệp mới làm mất sheet của tệp gốc. Tệp không liên quan tới tệp gốc thì không xét."""
+        books = {"/app/files/a.xlsx": ["Doanh thu", "Sáp nhập"], "/app/output/a.xlsx": ["Doanh thu"], "/app/output/b.xlsx": ["Tong hop"], "/app/output/c.xlsx": ["Doanh thu", "Sáp nhập", "Nháp"]}
+        box = self.box(None, "file"); box.app_files, box.instruction = [(1, "/app/files/a.xlsx")], "Không thêm sheet."
+        box.sheet_names = mock.AsyncMock(side_effect=lambda path: books[path])  # type: ignore[method-assign]
+        for path, want in (("a", "mất sheet ['Sáp nhập']"), ("b", ""), ("c", "thừa sheet ['Nháp']")): box.contract.files = [f"/app/output/{path}.xlsx"]; self.assertIn(want, "".join(await box.lost_sheets())); self.assertEqual(bool(want), bool(await box.lost_sheets()))
 
     def test_same_screen(self):
         """Con trỏ nhấp nháy không tính là màn hình đã đổi; một dòng chữ mới thì có."""
@@ -620,7 +854,7 @@ class Documents(unittest.IsolatedAsyncioTestCase):
         screen = Image.new("RGB", (1280, 720), "white"); pen = ImageDraw.Draw(screen)
         pen.text((60, 60), "PHIEU CHI PC-4442", fill="black", font_size=18)
         pen.rectangle((300, 400, 420, 430), fill="#2563eb"); pen.text((318, 407), "DUYET PHIEU", fill="white", font_size=14)
-        x, y, _ = next(mark for mark in documents.number_labels(screen)[1].values() if "DUYET" in mark[2])
+        x, y, *_ = next(mark for mark in documents.number_labels(screen)[1].values() if "DUYET" in mark[-1])
         self.assertTrue(300 < x < 420 and 400 < y < 430, (x, y))
 
     async def test_not_blocking(self):

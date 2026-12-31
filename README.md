@@ -1,6 +1,6 @@
 # UnhappyC harness for VNPT AI Hackathon 2026, Track 2
 
-This is team UnhappyC's agent harness for Track 2, "The Builder". It drives the three VNPT AI models (V Flash, V Swift and V Pro) through office work on files, web applications and a virtual desktop. The current version is 2.2.3.
+This is team UnhappyC's agent harness for Track 2, "The Builder". It drives the three VNPT AI models (V Flash, V Swift and V Pro) through office work on files, web applications and a virtual desktop. The current version is 2.2.7, the one we submitted for round 2. It scored 86.3 in the public round.
 
 The repository holds the harness, its tests and our evaluation data. To run it you also need the organizers' starter kit, which contains the example and public tasks, and the team's API key.
 
@@ -68,7 +68,7 @@ track2 run -p tasks/public -i d2.max-theo-nhom.s0101 --agent-import-path harness
 python evaluate.py jobs/public-one
 ```
 
-It uses the kit's grader for example tasks and our hand-made answers for 25 public tasks. For any other public task you have to read the output and judge it yourself.
+It uses the kit's grader for example tasks and our hand-made answers for 33 public tasks. For any other public task you have to read the output and judge it yourself.
 
 ### Check a code change without spending tokens
 
@@ -153,8 +153,8 @@ The entry point is `harness.agent:HarnessAgent`. All files below are in `harness
 | `tests/test_harbor.py` | The same through Harbor, with the kit's own settings |
 | `tests/fake_gateway.py`, `tests/docker_env.py` | Support code for the tests above |
 | `evaluate.py` | Scores one or more job folders |
-| `evals/answers/` | Hand-made answers for 25 public tasks |
-| `evals/sets.json` | Named groups of tasks. Set `K` holds seven tasks that version 2.2.1 got wrong |
+| `evals/answers/` | Hand-made answers for 33 public tasks |
+| `evals/sets.json` | Named groups of tasks. Set `K` holds seven tasks that version 2.2.1 got wrong, and set `R` holds fourteen tasks picked from the 2.2.3 run, mostly unfinished or wrong ones |
 | `evals/probe_rules.py` | Tests only the note V Pro writes before a task. **It calls the real model and spends tokens** |
 
 ## Explanation
@@ -171,17 +171,19 @@ Web writes cannot be undone, so the model cannot send them straight from its own
 
 In round 1, every task shares one quota per API key, and each task has only 600 seconds. Tasks running side by side spend much of that time waiting for each other. The same happens when two people use one key at once, so ask the team before you start a run.
 
-### Known limits of 2.2.3
+### Known limits of 2.2.7
 
-Desktop tasks are the weakest area. The harness puts numbers on screen text so the model can click by number, but text with no free space around it gets no number. The model then has to guess coordinates and often misses. These tasks also stop at 60 steps, even when time remains.
+Time is the main limit. In our last full run of the 100 public tasks, 94 finished and the other six ran out of time. When the gateway is slow, long desktop tasks suffer most, because every click needs a new model call.
 
-On web tasks, the model can spend minutes guessing the address of a page that does not exist, and run out of time before it writes its answer.
+The harness retries a failed model and then moves to another one, but if all three fail at once it gives up after roughly 20 seconds instead of waiting for the gateway to recover.
+
+On desktop tasks, the harness puts numbers on text, buttons and input boxes so the model can click by number. If the mouse pointer covers the border of a button or box, that item can go missing from the list until the pointer moves away.
 
 ### Known gaps in the tests and answers
 
-The hand-made answers are ours, not the organizers', and some are wrong or incomplete. The answer for `d6.cong-tac-phi.s0101` uses a claim from the wrong department, so a correct run is marked wrong. The answers for `d1.duyet-phieu-chi-gui` do not check what was saved in the application, so a run that never submitted its decision can be marked right.
+The hand-made answers are ours, not the organizers', so treat them as a guide. Version 2.2.7 matched 29 of the 33 in our last full run.
 
-The container tests in `test_e2e.py` and `test_harbor.py` have not been run on version 2.2.3 yet. The unit tests pass.
+The unit tests and the container tests in `test_e2e.py` pass on version 2.2.7. The Harbor tests in `test_harbor.py` were last run on an earlier version.
 
 ## Keeping the project safe
 

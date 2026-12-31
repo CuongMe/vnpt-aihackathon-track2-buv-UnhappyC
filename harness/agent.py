@@ -9,7 +9,7 @@ from harbor.agents.terminus_2.terminus_2 import Terminus2
 from harbor.models.agent.context import AgentContext, ModelUsage
 
 from . import checks, config, prompts
-from .model import TRIAL, ContextOverflow, Gateway, GatewayDown, Trajectory, make_limiter, parse_arguments
+from .model import TRIAL, ContextOverflow, Gateway, GatewayDown, Trajectory, estimate_tokens, make_limiter, parse_arguments
 from .tools import CUT, FINISH, GUI, POST, RUN_CODE, WRITE, Result, Tools, clip
 
 log = logging.getLogger("harness")
@@ -68,7 +68,7 @@ class Loop:
 
     def messages(self) -> list[dict]:
         t = self.tools
-        first = prompts.first_message(self.instruction, t.contract.text(), self.files, t.pinned, self.plan, [] if self.turns else self.scans, self.site, self.history, t.ledger_text())
+        first = prompts.first_message(self.instruction, t.contract.text(), self.files, t.pinned, self.plan, [] if self.turns else self.scans, self.site, self.history, t.ledger_text(), t.screen_rules, t.copies)
         out = [{"role": "system", "content": prompts.SYSTEM + prompts.CARDS[t.mode]}, {"role": "user", "content": first}]
         for index, turn in enumerate(self.turns):
             age = len(self.turns) - 1 - index
@@ -86,9 +86,11 @@ class Loop:
         return [{**r, "content": self.without_images(r["content"], note)} for r in replies]
 
     def read_from_images(self, index: int) -> str:
-        """Phần suy luận của lượt ngay sau lượt có ảnh, tức là những gì model đã đọc được từ ảnh đó."""
+        """Những gì model đã đọc được từ ảnh, tức là phần suy luận của lượt ngay sau. Model nói quá ít thì kèm bản máy chép, để khỏi phải mở lại tài liệu."""
         after = self.turns[index + 1].message if index + 1 < len(self.turns) else {}
-        return clip(after.get("reasoning_content") or "", config.OLD_IMAGE)
+        read, copies = clip(after.get("reasoning_content") or "", config.OLD_IMAGE), [r.copied for r in self.turns[index].results.values() if r.copied]
+        copied = "\n".join(task.result() for task in copies if task.done() and not task.cancelled() and not task.exception())
+        return read + (f"\nMáy chép chữ trên ảnh (dấu và số có thể sai):\n{clip(copied, config.OLD_IMAGE)}" if len(read) < 400 and copied.strip() else "")
 
     @staticmethod
     def without_images(content, note: str = "(ảnh đã bỏ khỏi lịch sử)") -> str:
@@ -136,6 +138,14 @@ class Loop:
         if not self.closing: return list(self.tools.specs.values())
         return [GUI, WRITE, FINISH] if self.gui else [RUN_CODE, POST, FINISH] if self.tools.mode == "web" else [RUN_CODE, FINISH]
 
+    def reminder(self) -> str:
+        """Việc dễ quên: đã soạn mà chưa gửi, sắp hết giờ mà chưa ghi gì, hoặc đã xong mà cứ kiểm lại."""
+        t = self.tools
+        if t.pending and t.step - t.pending["step"] >= 2: return f"\n({prompts.unsent_note(t.pending)})"
+        if t.drafted: return prompts.draft_note(t.drafted)
+        if t.written: return prompts.written_note(t.written) if not self.gui and t.step - t.written >= 2 else ""
+        return prompts.WRITE_SOON if t.mode == "web" and self.left() < config.WRITE_BELOW and not t.pending and not t.has_written() else ""
+
     # ---- chạy
 
     async def step(self) -> None:
@@ -144,15 +154,15 @@ class Loop:
         writing = bool(self.turns) and "post_requests" in self.turns[-1].tools
         messages, specs = self.messages(), self.offered()
         size = self.gateway.estimate(messages, specs)
-        limit = config.GUI_COMPACT_AT if self.gui else config.COMPACT_AT * (1.6 if writing else 1)
+        limit = config.GUI_COMPACT_AT + estimate_tokens([{"content": "\n".join(self.tools.copies)}]) if self.gui else config.COMPACT_AT * (1.6 if writing else 1)
         if size > limit and len(self.turns) > config.KEEP_TURNS: self.compact(); messages = self.messages()
-        rescue = self.stuck >= 4
+        rescue, look, self.tools.look = self.stuck >= 4, self.tools.look and not self.closing, False  # V Pro gỡ khi kẹt, và soát bộ yêu cầu ngay trước khi ghi web
         if rescue: self.stuck = 0; messages.append({"role": "user", "content": prompts.RESCUE})
         think = self.thinks()
         if think and self.turns and not self.turns[-1].thought and messages[-1]["role"] != "user": messages.append({"role": "user", "content": prompts.THINK})
         choice = {"type": "function", "function": {"name": specs[0]["function"]["name"]}} if self.silent >= 2 else "required"
         for keep in (2, 1, 1):
-            try: reply, step = await self.gateway.chat(config.ROLES["rescue" if rescue else "main"], messages, tools=specs, tool_choice=choice, think=think, parallel=False if self.gui else None); break
+            try: reply, step = await self.gateway.chat(config.ROLES["rescue" if rescue or look else "main"], messages, tools=specs, tool_choice=choice, think=think, parallel=False if self.gui else None); break
             except ContextOverflow: self.compact(keep); self.shrink(); messages = self.messages()
         else: raise GatewayDown("prompt vượt ngữ cảnh sau ba lần rút")
         turn = Turn(reply.message(), thought=bool(reply.reasoning) or not think)
@@ -164,7 +174,7 @@ class Loop:
         self.silent, results = 0, []
         for call in reply.calls:
             result = await self.run_call(call)
-            text = result.text() + (prompts.time_note(self.left(), config.WARN_SECONDS, config.WRITE_ONLY_SECONDS) if self.left() < config.SHOW_TIME_BELOW else "")
+            text = result.text() + ("" if result.done else self.reminder()) + (prompts.time_note(self.left(), config.WARN_SECONDS, config.WRITE_ONLY_SECONDS) if self.left() < config.SHOW_TIME_BELOW else "")
             content = [{"type": "text", "text": text}, *result.content()[1:]] if result.images else text
             turn.replies.append({"role": "tool", "tool_call_id": call.id, "content": content})
             results.append((call.id, text + (f"\n(kèm {len(result.images)} ảnh)" if result.images else "")))
@@ -260,7 +270,10 @@ class HarnessAgent(BaseAgent):
 
     @staticmethod
     async def tidy(tools: Tools) -> None:
-        """Dừng giữa chừng vẫn phải trả tệp đầu vào về nguyên trạng."""
+        """Dừng giữa chừng: gửi nốt bộ yêu cầu đã xem trước, và vẫn phải trả tệp đầu vào về nguyên trạng."""
+        try:
+            if sent := await asyncio.wait_for(tools.send_pending(), 25): tools.gateway.trajectory.add("system", f"harness gửi bộ yêu cầu model đã xem trước vì hết giờ: {sent.text()}")
+        except Exception as err: log.warning("không gửi nốt được yêu cầu ghi web: %s", err)
         try:
             if tools.before and tools.contract.files: await asyncio.wait_for(checks.restore(tools.env, tools.before, tools.instruction), 20)
         except Exception as err: log.warning("không khôi phục được tệp đầu vào: %s", err)

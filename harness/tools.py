@@ -29,6 +29,7 @@ class Result:
     done: bool = False
     script: str = ""  # tệp đã lưu code của lượt này
     keep: bool = False  # nội dung không có ở chỗ nào khác trong ngữ cảnh, đừng cắt khi lượt đã cũ
+    copied: asyncio.Task | None = None  # bản máy chép chữ trên ảnh, làm ngầm; dùng khi ảnh đã bỏ khỏi lịch sử
 
     def text(self) -> str:
         lines = [f"[{self.status}] {self.summary}"]
@@ -68,9 +69,9 @@ def _tool(name: str, description: str, properties: dict, required: list[str]) ->
 STR, INT = {"type": "string"}, {"type": "integer"}
 RUN_CODE = _tool("run_code", f"Chạy một đoạn Python 3.12 (hoặc bash) trong máy của đề, thư mục làm việc {WORK}. Đã nạp sẵn các hàm trợ giúp. In kết quả bằng print; dữ liệu dài thì lưu tệp ở {WORK} và chỉ in phần cần xem. Mỗi lần gọi là một tiến trình mới.", {"code": STR, "language": {"type": "string", "enum": ["python", "bash"]}}, ["code"])
 READ = _tool("read_document", "Đọc tài liệu: PDF, bản scan, ảnh, docx, xlsx. Tự nhận dạng bản scan, dấu ✓/✗, chữ gạch ngang. Nên gộp nhiều tệp một lần bằng mẫu *.", {"path": {"type": "string", "description": "Đường dẫn, mẫu có *, thư mục, hoặc địa chỉ tệp trên ứng dụng web; nhiều mục thì cách nhau bằng dấu phẩy"}, "pages": {"type": "string", "description": "Ví dụ 2-4,7. Bỏ trống là mọi trang"}, "region": {"type": "array", "items": {"type": "number"}, "description": "Phóng to một vùng [trái, trên, phải, dưới] theo tỉ lệ 0..1"}, "as_image": {"type": "boolean", "description": "true để tự xem ảnh trang (chữ ký, con dấu, chỗ nghi đọc sai)"}}, ["path"])
-POST = _tool("post_requests", "Cách DUY NHẤT để ghi vào ứng dụng web. Gửi lần lượt các yêu cầu trong một tệp JSON do run_code tạo, dừng ở lỗi đầu tiên. Lần gọi đầu chỉ cho xem trước để soát; gọi lại y nguyên để gửi thật.", {"requests_file": {"type": "string", "description": f"Tệp trong {WORK}: danh sách {{\"url\", \"data\": {{trường form}}}} hoặc {{\"url\", \"json\": {{...}}}}"}, "expected_count": {"type": "integer", "description": "Số yêu cầu bạn tính là phải gửi, tự đếm từ nghiệp vụ chứ không đọc từ tệp"}}, ["requests_file", "expected_count"])
-ACTION = {"type": "object", "additionalProperties": False, "required": ["type"], "properties": {"type": {"type": "string", "enum": ["click", "double_click", "drag", "type", "key", "scroll", "wait"]}, "mark": {"type": "integer", "description": "Số đỏ nền vàng nằm sát chữ cần bấm trên ảnh gần nhất, dùng thay cho x, y. Kèm riêng x: vẫn hàng của chữ đó nhưng ở cột x (ô nhập nằm bên phải nhãn)"}, "label": {"type": "string", "description": "Luôn kèm khi dùng mark: chữ định bấm, chép từ ảnh (ví dụ Duyệt phiếu, PC-4442). Harness đối chiếu với chữ của số đó trước khi bấm"}, "x": INT, "y": INT, "to_x": INT, "to_y": INT, "text": STR, "keys": {"type": "array", "items": STR, "description": "[\"ctrl\", \"s\"], [\"Tab\"], [\"Return\"]"}, "dy": {"type": "integer", "description": "-10..10, dương là cuộn xuống"}, "seconds": {"type": "number"}}}
-GUI = _tool("gui_action", "Thao tác lần lượt trên màn hình rồi nhận ảnh màn hình mới. Gộp được các bước chắc chắn (bấm ô, gõ, Tab, gõ). Nút không hoàn tác được (Lưu, Duyệt, Từ chối, Gửi, Đóng) phải là thao tác CUỐI của một lần gọi. Danh sách rỗng là chỉ chụp ảnh. x, y, to_x, to_y tính theo phần nghìn chiều rộng và chiều cao màn hình (0..1000), không phải điểm ảnh; chữ nào có số thì bấm bằng mark, chính xác hơn x, y.", {"actions": {"type": "array", "items": ACTION}, "region": {"type": "array", "items": {"type": "number"}, "description": "Bỏ trống là cả màn hình. [trái, trên, phải, dưới] theo phần nghìn màn hình (0..1000): chụp xong chỉ trả vùng này, phóng to để đọc chữ nhỏ, con dấu, chữ ký"}}, ["actions"])
+POST = _tool("post_requests", "Cách DUY NHẤT để ghi vào ứng dụng web. Gửi lần lượt các yêu cầu trong một tệp JSON do run_code tạo, dừng ở lỗi đầu tiên. Lần gọi đầu chỉ cho xem trước để soát, CHƯA gửi; gọi lại y nguyên mới gửi thật.", {"requests_file": {"type": "string", "description": f"Tệp trong {WORK}: danh sách {{\"url\", \"data\": {{trường form}}}} hoặc {{\"url\", \"json\": {{...}}}}"}, "expected_count": {"type": "integer", "description": "Số yêu cầu bạn tính là phải gửi, tự đếm từ nghiệp vụ chứ không đọc từ tệp"}}, ["requests_file", "expected_count"])
+ACTION = {"type": "object", "additionalProperties": False, "required": ["type"], "properties": {"type": {"type": "string", "enum": ["click", "double_click", "drag", "type", "key", "scroll", "wait"]}, "label": {"type": "string", "description": "Chữ định bấm, chép từ ảnh (ví dụ Duyệt phiếu, PC-4442): harness tự tìm chữ đó và bấm vào giữa, không cần x, y. Với type: nhãn của ô nhập (ví dụ Mã lý do), harness tự bấm vào ô, xóa chữ cũ rồi gõ text. Kèm riêng x: vẫn hàng của chữ đó nhưng ở cột x"}, "mark": {"type": "integer", "description": "Số nền vàng nằm sát chữ, chỉ cần khi chữ đó có ở nhiều chỗ trên màn hình; hoặc số nền xanh cạnh ô nhập trống"}, "x": INT, "y": INT, "to_x": INT, "to_y": INT, "text": STR, "keys": {"type": "array", "items": STR, "description": "[\"ctrl\", \"s\"], [\"Tab\"], [\"Return\"]"}, "dy": {"type": "integer", "description": "-4..4, dương là cuộn xuống; 4 là gần một màn hình"}, "seconds": {"type": "number"}}}
+GUI = _tool("gui_action", "Thao tác lần lượt trên màn hình rồi nhận ảnh màn hình mới. Gộp được các bước chắc chắn (gõ vào nhiều ô). Nút không hoàn tác được (Lưu, Duyệt, Từ chối, Gửi, Đóng) phải là thao tác CUỐI của một lần gọi. Danh sách rỗng là chỉ chụp ảnh. x, y, to_x, to_y tính theo phần nghìn chiều rộng và chiều cao màn hình (0..1000), không phải điểm ảnh; bấm vào chữ thì dùng label, chính xác hơn x, y.", {"actions": {"type": "array", "items": ACTION}, "region": {"type": "array", "items": {"type": "number"}, "description": "Bỏ trống là cả màn hình. [trái, trên, phải, dưới] theo phần nghìn màn hình (0..1000): chụp xong chỉ trả vùng này, phóng to để đọc chữ nhỏ, con dấu, chữ ký"}}, ["actions"])
 CALC = _tool("calculate", "Tính toán bằng Python thuần (math, datetime, decimal, re, json, collections, itertools), không đọc được tệp. In kết quả bằng print.", {"code": STR}, ["code"])
 WRITE = _tool("write_output", "Ghi một tệp kết quả vào /app/output.", {"filename": {"type": "string", "description": "Tên tệp, ví dụ answer.json"}, "content": STR}, ["filename", "content"])
 FINISH = _tool("finish", "Kết thúc khi mọi việc đã xong. Harness kiểm tệp ra, sổ ghi và tệp đầu vào; chưa đạt sẽ trả lại chỗ sai.", {"summary": STR}, ["summary"])
@@ -99,7 +100,34 @@ def validate(args: dict, spec: dict) -> str:
 
 CODE_VALUE = re.compile(r"[A-Za-z]\S*\d\S*|\S+@\S+")  # mã đơn, mã hàng, email; số tiền, ngày, câu chữ thì không khớp
 INSTALLS = re.compile(r"\b(pip3?|apt|apt-get|conda|npm)\s+install\b")
+NEED = {"click": ("x", "y"), "double_click": ("x", "y"), "drag": ("x", "y", "to_x", "to_y"), "type": ("text",), "key": ("keys",), "scroll": ("x", "y", "dy"), "wait": ("seconds",)}  # mỗi loại thao tác màn hình cần gì
+KIND_WORD = re.compile(r"^(?:ô nhập|ô chọn|ô|dropdown|combobox|nút|tab|menu|mục|dòng|hàng|liên kết|link)\s+|\s+(?:dropdown|button|link|tab)$", re.I)  # chữ model tự thêm để tả loại phần tử, không có trên màn hình
+LIST_WORD = re.compile(r"\s(?:dropdown|combobox)$", re.I)  # "TT dropdown": TT là tên ô, hoặc là giá trị đang chọn
+FIELD = re.compile(r"^(?:ô|dropdown|combobox)\s", re.I)  # "TT dropdown" thì TT là giá trị đang chọn, bấm vào chính chữ đó
+BUTTON = re.compile(r"\W*(lưu|duyệt|không duyệt|từ chối|gửi|lọc|tìm$|áp dụng|xác nhận|hủy|đóng|hoàn tác|trang|xem|mở)\b", re.I)  # khung mang chữ này là nút, không gõ vào được
+REJECT = re.compile(r"(nút hoặc ô|chữ) '\W*(từ chối|không duyệt)", re.I)  # tên chỗ bấm, xem Tools.name_of
+COMMIT = re.compile(r"(nút hoặc ô|chữ) '\W*(lưu|gửi|duyệt|phê duyệt|từ chối|xác nhận|cập nhật|save|send)\b", re.I)
+REASON_CODE = re.compile(r"\b[A-Z]{2,}(?:_[A-Z]+)+\b")  # mã lý do kiểu HET_PHEP
+MAIL_TASK = re.compile(r"(trả lời|gửi|soạn)[^.\n]{0,30}\b(thư|e?mail)\b", re.I)
+DRAFT = re.compile(r"save_json\([^\n]*(request|yeu_cau)|open\([^\n]*(request|yeu_cau)[^\n]*[\"']w|(request|yeu_cau)[^\n]*\.write_text", re.I)  # code ghi ra tệp yêu cầu cho post_requests
+KNOWN_KEYS = {"type", "label", "mark", "x", "y", "to_x", "to_y", "text", "keys", "key", "dy", "seconds"}
 CALC_MODULES = {"math", "datetime", "decimal", "itertools", "collections", "json", "re", "fractions", "statistics", "calendar"}
+
+
+def tidy_actions(actions: list, region: list | None) -> tuple[list, list | None]:
+    """Sửa các lệch khuôn hay gặp thay vì báo lỗi mất một lượt: region nằm trong thao tác, thiếu type, triple_click; gõ kèm tên ô thì tách thành bấm ô rồi gõ."""
+    out: list = []
+    for a in actions:
+        if not isinstance(a, dict): out.append(a); continue
+        a = {k: v for k, v in a.items() if v is not None}
+        inner = a.pop("region", None); region = region or inner
+        if inner and not (a.keys() & KNOWN_KEYS - {"type"} or a.get("type") in ("click", "double_click", "drag", "type", "key", "scroll")): continue  # chỉ là yêu cầu phóng to
+        if "key" in a: a.setdefault("keys", a.pop("key"))
+        if "type" not in a and a.keys() & KNOWN_KEYS: a["type"] = next((kind for name, kind in (("keys", "key"), ("text", "type"), ("seconds", "wait"), ("dy", "scroll")) if name in a), "click")
+        if a.get("type") == "triple_click": out.append(a | {"type": "double_click"}); a["type"] = "click"
+        if a.get("type") == "type" and (a.keys() & {"label", "mark"} or {"x", "y"} <= a.keys()): out.append({k: v for k, v in a.items() if k != "text"} | {"type": "click", "fill": True}); a = {"type": "type", "text": a.get("text", "")}
+        out.append(a)
+    return out, region
 
 
 def write_target(item: dict) -> str:
@@ -122,6 +150,12 @@ def calc_error(code: str) -> str:
     return ""
 
 
+def swallows_errors(code: str) -> bool:
+    """Code có `except` chỉ để bỏ qua: bản ghi lỗi biến mất mà không ai biết."""
+    def nothing(node: ast.stmt) -> bool: return isinstance(node, (ast.Pass, ast.Continue)) or isinstance(node, ast.Return) and (node.value is None or isinstance(node.value, ast.Constant) and node.value.value is None)
+    return any(isinstance(n, ast.ExceptHandler) and all(map(nothing, n.body)) for n in ast.walk(ast.parse(code)))
+
+
 def sent_text(item: dict) -> str: return json.dumps(item.get("json", item.get("data")), ensure_ascii=False)
 
 
@@ -140,10 +174,23 @@ class Tools:
         self.seen_text, self.step, self.previews, self.reviewed, self.finish_rounds, self.asked_unread = "", 0, set(), False, 0, False
         self.before: dict[str, str] = {}
         self.asked_write = False
+        self.pending: dict = {}  # bộ yêu cầu đã xem trước mà chưa gửi: tệp, số mục, dấu nội dung, bước
+        self.look = False  # vừa đưa bản xem trước: lượt tới giao V Pro soát
+        self.written = 0  # bước gần nhất đã ghi tệp kết quả
+        self.not_found = 0  # số lần ứng dụng báo 404
         self.screen: documents.Image.Image | None = None  # ảnh chụp gần nhất: để đổi tọa độ và biết màn hình có đổi không
         self.view = ""  # ảnh gần nhất đã đưa cho model, có số hoặc đã phóng to
-        self.marks: dict[str, tuple[int, int, str]] = {}  # số trên ảnh gần nhất -> (x, y, chữ)
-        self.tried: list[tuple[documents.Image.Image, list, str]] = []  # màn hình, thao tác đã làm trên nó, kết quả lần đó
+        self.marks: documents.Marks = {}  # các cụm chữ trên ảnh gần nhất
+        self.pointer: list[tuple[int, int]] = []  # chỗ con trỏ chuột dừng ở lần bấm trước
+        self.chosen: dict[str, tuple[int, int]] = {}  # chữ có ở nhiều chỗ -> chỗ model đã chọn bằng số
+        self.screen_rules: list[str] = []  # quy chế chép từ ảnh màn hình
+        self.copies: list[str] = []  # phần Đã xem: chữ của từng màn hình đã mở
+        self.note = ""  # note của lần gọi hiện tại
+        self.asked_reason = -9  # bước đã giữ lại một cú bấm Từ chối để hỏi mã lý do
+        self.composing, self.saved = False, set()  # đã bắt đầu soạn thư chưa; các việc đã bấm Lưu, Gửi, Duyệt có tác dụng: "lưu", "thư"
+        self.drafted = 0  # bước đã dựng tệp yêu cầu ghi web mà chưa gọi post_requests
+        self.hollow: dict[str, str] = {}  # trang của bản ghi vừa tạo mà còn trống -> bảng và form cần điền
+        self.tried: list[tuple[documents.Image.Image, list, str, bool]] = []  # màn hình, thao tác đã làm trên nó, kết quả lần đó, màn hình có đứng yên không
         self.app_files: list[tuple[int, str]] = []
         self.web_files: dict[str, str] = {}  # địa chỉ tệp trên web -> tên khi đã tải về
         self.gui_base = next((u for u in contract.urls if "gui" in urlsplit(u).netloc), contract.urls[0] if contract.urls else "") if mode == "gui_api" else ""
@@ -152,8 +199,8 @@ class Tools:
     # ---- khởi tạo trong container đề
 
     async def prepare(self) -> None:
-        """Tạo thư mục tạm, tải helpers.py và openpyxl (máy của đề không có) vào container đề. tools.py để `from tools import ...` mà model hay viết cũng chạy."""
-        await self.env.exec(f"mkdir -p {WORK} && echo 'from helpers import *' > {WORK}/tools.py", timeout_sec=30)
+        """Tạo thư mục tạm, tải helpers.py và openpyxl (máy của đề không có) vào container đề. tools.py và helper.py để `from tools import ...`, `from helper import ...` mà model hay viết cũng chạy."""
+        await self.env.exec(f"mkdir -p {WORK} && echo 'from helpers import *' | tee {WORK}/tools.py > {WORK}/helper.py", timeout_sec=30)
         await self.env.upload_file(HERE / "helpers.py", f"{WORK}/helpers.py")
         if self.mode in ("file", "web"):
             for module in (openpyxl, et_xmlfile): await self.env.upload_dir(Path(str(module.__file__)).parent, f"{WORK}/{module.__name__}")
@@ -215,7 +262,7 @@ class Tools:
         if args is None: return Result("error", "tham số không phải JSON hợp lệ", raw[:300], next="gọi lại với JSON đúng; code dài thì chia nhỏ")
         if problem := validate(args, self.specs[name]): return Result("error", problem, next=f"mẫu tham số: {json.dumps(self.specs[name]['function']['parameters']['properties'], ensure_ascii=False)[:600]}")
         if name != "finish": self.seen_text += " " + json.dumps(args, ensure_ascii=False)
-        args = {k: v for k, v in args.items() if k != "note"}
+        self.note, args = str(args.get("note") or ""), {k: v for k, v in args.items() if k != "note"}
         try: return await getattr(self, name)(**args)
         except (asyncio.CancelledError, documents.GatewayDown): raise
         except Exception as err:
@@ -259,7 +306,11 @@ class Tools:
         if rc in (124, 137): return Result("error", "quá giờ, đã dừng", out, [path], "chia nhỏ việc, hoặc dùng collect_table thay vì mở từng trang", script=script)
         if rc: return Result("error", f"code lỗi (mã {rc})", out, [path], "đọc dòng lỗi cuối, sửa đúng chỗ đó", script=script)
         if self.mode == "web" and len(HTML_TAG.findall(out)) >= 5 and (page := await self.read_html(path)): return Result("ok", "đã chạy; code in HTML thô nên harness tách sẵn thành chữ, bảng, form dưới đây", clip(page), [path], "dùng ngay phần đã tách. Trang khác thì gọi fetch_page hoặc collect_table, không viết regex trên HTML", script=script)
-        return Result("ok", "đã chạy" if out else "đã chạy, không in gì", out, [path] if "ký tự ở giữa" in out else [], script=script)
+        if checks.OUTPUT in code: self.written = self.step
+        if self.mode == "web" and DRAFT.search(code): self.drafted = self.step
+        if self.mode == "web": self.not_found += len(re.findall(r"\b404\b", out))
+        hints = [prompts.SILENT] * (python and swallows_errors(code)) + [prompts.NOT_FOUND] * (self.not_found >= 3 and "404" in out)
+        return Result("ok", "đã chạy" if out else "đã chạy, không in gì", out, [path] if "ký tự ở giữa" in out else [], "; ".join(hints), script=script)
 
     async def read_html(self, path: str) -> str:
         """Tách HTML thô mà code vừa in ra; hỏng hoặc gần như không có gì thì trả rỗng để giữ nguyên bản thô."""
@@ -323,8 +374,9 @@ class Tools:
             await self.env.upload_file(local, target)
             saved.append(target)
         labels = "; ".join(f"ảnh {i}: {p.label}" for i, p in enumerate(scans, 1)) if direct and scans else ""
+        copied = asyncio.create_task(asyncio.to_thread(lambda: "\n".join(f"-- {p.label}\n" + "\n".join(documents.text_lines(p.picture, 1)) for p in scans if p.image is not None))) if images else None
         hint = "ảnh sẽ bị bỏ sau lượt này: ghi vào note mọi số, mã, dấu ✓/✗, chỗ gạch ngang đọc được" if images else "phần còn lại đọc tiếp bằng run_code từ tệp trên" if len(body) > config.DOCUMENT_CHARS else ""
-        return Result("warning" if warnings else "ok", f"đọc {len(files)} tệp, {len(everything)} trang, cách đọc: {how}", "\n".join(filter(None, [clip(body, config.DOCUMENT_CHARS), labels, *(f"! {w}" for w in warnings[:12])])), saved, hint or ("kiểm các chỗ được cảnh báo" if warnings else ""), images, keep=keep)
+        return Result("warning" if warnings else "ok", f"đọc {len(files)} tệp, {len(everything)} trang, cách đọc: {how}", "\n".join(filter(None, [clip(body, config.DOCUMENT_CHARS), labels, *(f"! {w}" for w in warnings[:12])])), saved, hint or ("kiểm các chỗ được cảnh báo" if warnings else ""), images, keep=keep, copied=copied)
 
     async def copy_rules(self, loaded: list[tuple[str, documents.Page]]) -> None:
         """Quy chế là bản scan ngắn: model chính vẫn xem ảnh, đồng thời chép thành chữ để ghim lâu dài và lập phiếu nhắc."""
@@ -332,8 +384,9 @@ class Tools:
         try: await documents.read_scans(self.gateway, pages, min(config.READ_SECONDS, self.seconds_left() - config.WARN_SECONDS / 2))
         except documents.GatewayDown as err: log.warning("không chép được quy chế scan: %s", err)
 
-    async def post_requests(self, requests_file: str, expected_count: int) -> Result:
-        path = requests_file if requests_file.startswith("/") else f"{WORK}/{requests_file}"
+    async def post_requests(self, requests_file: str, expected_count: int, seen: str = "") -> Result:
+        """Xem trước ở lần đầu, gửi ở lần sau. `seen`: harness tự gửi lúc hết giờ, chỉ khi nội dung đúng như bản model đã xem trước."""
+        path, self.drafted = requests_file if requests_file.startswith("/") else f"{WORK}/{requests_file}", 0
         res = await self.env.exec(f"cat {shlex.quote(path)}", timeout_sec=30)
         fix = "sửa tệp bằng run_code rồi gọi lại"
         try: items = json.loads(res.stdout or "")
@@ -355,84 +408,236 @@ class Tools:
         skipped = len(items) - len(todo)
         if not todo: return Result("ok", f"cả {skipped} yêu cầu này đã gửi thành công trước đó, không gửi lại")
         digest = hashlib.md5("".join(keys).encode()).hexdigest()
+        if seen and digest != seen: return Result("warning", "tệp đã đổi sau lần xem trước, harness không tự gửi")
         if digest not in self.previews:
             written = {e["target"]: e for e in self.ledger.values() if e["state"] == "ok"}
             again = [f"! mục {i}: đối tượng này ĐÃ được ghi ở bước {old['step']} với nội dung khác: {old['sent'][:300]} -> {old['message'][:120]}" for i, (_, item) in enumerate(todo, 1) if (old := written.get(write_target(item)))]
             unread = [] if self.asked_unread else await self.unread()
-            if len(self.previews) < 2 or again or unread:
-                self.previews.add(digest); self.asked_unread |= bool(unread)
+            if len(self.previews) < (1 if self.hollow and self.seconds_left() < config.WARN_SECONDS else 2) or again or unread:  # sắp hết giờ mà bản ghi còn trống: gửi luôn các dòng của nó
+                self.previews.add(digest); self.asked_unread |= bool(unread); self.look = True
+                self.pending = {} if again else {"file": path, "count": len(items), "seen": digest, "step": self.step}  # ghi lần hai cho cùng đối tượng thì chỉ model được quyết
                 lines = [f"{i}. {item['url']} {sent_text(item)[:260]}" for i, (_, item) in enumerate(todo[:40], 1)]
                 warned = [f"! {len(unread)} tệp chưa mở lần nào: {', '.join(unread[:12])}"] * bool(unread) + again[:10]
                 return Result("warning", f"XEM TRƯỚC {len(todo)} yêu cầu, CHƯA gửi (ghi rồi không hoàn tác được)", "\n".join([clip("\n".join(lines), 6_000), *warned]), next=(prompts.OPEN_FILES if unread else "") + (prompts.SECOND_WRITE if again else "") + prompts.BEFORE_SEND)
+        self.pending = {}
         for k, item in todo: self.ledger.setdefault(k, {"state": "unsent", "step": self.step, "url": item["url"], "status": None, "message": "", "target": write_target(item), "sent": sent_text(item)})
-        try: done = await self.helper("send_requests", config.CODE_TIMEOUT, items=[item for _, item in todo])
+        try: done = await self.helper("send_requests", int(max(10, min(config.CODE_TIMEOUT, self.seconds_left() - 10))), items=[item for _, item in todo])
         except (RuntimeError, ValueError) as err:  # RuntimeError là quá giờ của môi trường
             for k, _ in todo: self.ledger[k] |= {"state": "unknown", "step": self.step}
             return Result("error", f"không rõ đã gửi tới đâu ({type(err).__name__})", next="mở lại trang bằng fetch_page để biết mục nào đã ghi, chỉ gửi phần còn thiếu")
         for entry in done:
             entry["ok"] = 200 <= entry["status"] < 400 and not entry["pending"]
             self.ledger[todo[entry["index"]][0]] |= {"state": "ok" if entry["ok"] else "failed" if entry["pending"] or 400 <= entry["status"] < 500 else "unknown", "status": entry["status"], "message": entry["message"], "step": self.step}
+            key, page = todo[entry["index"]][0], entry["url"]
+            created = (re.findall(r"[\w-]*\d[\w-]*", page) or [key])[-1] not in key  # trang trả về mang một mã không có trong yêu cầu: bản ghi vừa được tạo
+            if entry["ok"] and (left := entry.get("hollow")) and created: self.hollow[page] = left
+            elif not entry.get("hollow"): self.hollow.pop(page, None)
         good = sum(e["ok"] for e in done)
         body = "\n".join(f"{e['index'] + 1}. HTTP {e['status']} {e['message'][:160]}" for e in (done if len(done) <= 25 else done[:12] + done[-12:]))
         note = f", bỏ qua {skipped} yêu cầu đã gửi trước đó" if skipped else ""
-        if good == len(todo): return Result("ok", f"đã gửi đủ {good} yêu cầu{note}", body, next="đọc lại ứng dụng để xác nhận đúng trạng thái; trang trả về báo lỗi thì xử lý")
+        if self.hollow: body += "".join(f"\n! {url} còn trống: {what}" for url, what in list(self.hollow.items())[:5])
+        if good == len(todo): return Result("ok", f"đã gửi đủ {good} yêu cầu{note}", body, next=prompts.HOLLOW if self.hollow else "đọc lại ứng dụng để xác nhận đúng trạng thái; trang trả về báo lỗi thì xử lý")
         return Result("error", f"gửi được {good}/{len(todo)} yêu cầu{note}, dừng ở mục {len(done)}", body, next=("phần mềm mới hỏi xác nhận, CHƯA ghi: mở form xác nhận, thêm ô xác nhận vào data rồi gửi lại" if done[-1]["pending"] else "đọc thông báo lỗi, sửa tệp rồi gọi lại") + "; mục đã thành công sẽ tự được bỏ qua")
+
+    async def send_pending(self) -> Result | None:
+        """Hết giờ mà bộ yêu cầu model đã soạn và xem trước vẫn chưa gửi: gửi đúng bộ đó, vì không ghi gì thì chắc chắn hỏng."""
+        if not self.pending: return None
+        waiting, self.pending = self.pending, {}
+        return await self.post_requests(waiting["file"], waiting["count"], waiting["seen"])
 
     # ---- công cụ màn hình
 
+    def hit(self, x: float, y: float) -> str:
+        """Số của nút, ô nhập hoặc chữ nằm ngay tại một điểm ảnh; chỗ trống thì trả rỗng."""
+        return next((n for n, m in self.marks.items() if m.box and documents.inside((x, y), m.box, 3)), "") or next((n for n, m in self.marks.items() if abs(x - m.x) <= m.wide / 2 + 4 and abs(y - m.y) <= 10), "")
+
+    def into(self, action: dict, spot: str) -> tuple[dict, str]:
+        """Bấm vào giữa một nút hoặc ô nhập."""
+        assert self.screen
+        (x, y), name = documents.middle(self.marks[spot].box or (0, 0, 0, 0)), self.name_of(spot)
+        return action | {"x": x * 1000 / self.screen.width, "y": y * 1000 / self.screen.height}, name
+
+    def name_of(self, spot: str) -> str:
+        mark = self.marks[spot]
+        if not mark.text: return f"ô {mark.names[0]!r}" if mark.names else "ô trống không có nhãn"
+        return f"nút hoặc ô {mark.text!r}" + (f" (nhãn {mark.names[0]!r})" if mark.names and not BUTTON.match(mark.text) else "") if mark.box else f"chữ {mark.text!r}"
+
+    def place(self, action: dict) -> tuple[dict, str]:
+        """Tọa độ trần. Model lẫn giữa phần nghìn và điểm ảnh: chỉ khi điểm tính theo phần nghìn rơi vào chỗ trống mà hiểu là điểm ảnh lại trúng nút hay ô nhập, hoặc số vượt 1000, thì mới lấy điểm ảnh."""
+        assert self.screen
+        (width, height), x, y = self.screen.size, float(action["x"]), float(action["y"])
+        spot, raw = self.hit(x * width / 1000, y * height / 1000) if max(x, y) <= 1000 else "", self.hit(x, y) if x < width and y < height else ""
+        pixel = 0 <= min(x, y) and x < width and y < height and (max(x, y) > 1000 or not spot and bool(raw and self.marks[raw].box))
+        if pixel: action, spot = action | {"x": x * 1000 / width, "y": y * 1000 / height}, raw
+        return action, (self.name_of(spot) if spot else "chỗ không có chữ hay ô nào") + (" (hiểu x, y là điểm ảnh)" if pixel else "")
+
+    def field(self, label: str, action: dict, row: int | None = None) -> str:
+        """Nút hoặc ô nhập ứng với một nhãn. Có x thì ô cùng hàng chứa x (phần nghìn hoặc điểm ảnh) được ưu tiên; không rõ là ô nào thì trả rỗng."""
+        assert self.screen
+        want = documents.plain(label)
+        scores = {n: max(max(documents.likeness(label, name), 2 * (len(want) >= 6 and want in documents.plain(name))) for name in m.names) for n, m in self.marks.items() if m.box and m.names and not BUTTON.match(m.text)}
+        named = [n for n, score in scores.items() if score >= 2 and score == max(scores.values())]
+        rows = [self.marks[n].y for n in named] if row is None else [row]
+        beside = [n for n, m in self.marks.items() if m.box and any(m.box[1] - 4 <= y <= m.box[3] + 4 for y in rows) and any(m.box[0] - 4 <= x <= m.box[2] + 4 for x in (action["x"] * self.screen.width / 1000, action["x"]))] if "x" in action else []
+        return beside[0] if len(beside) == 1 else named[0] if len(named) == 1 else ""
+
+    def choose(self, label: str, spots: list[str]) -> list[str]:
+        """Một chữ có ở nhiều chỗ: lấy cái là nút hoặc ô nhập, không thì chỗ lần trước model đã chọn. Các dòng của cùng một cột là các bản ghi khác nhau nên luôn hỏi lại."""
+        framed, lefts = [n for n in spots if self.marks[n].box], sorted(self.marks[n].x - self.marks[n].wide / 2 for n in spots)
+        if len(framed) == 1: return framed
+        if any(b - a <= 8 for a, b in zip(lefts, lefts[1:])): return spots
+        x, y = self.chosen.get(documents.plain(label), (-99, -99))
+        return [n for n in spots if abs(self.marks[n].x - x) <= 12 and abs(self.marks[n].y - y) <= 12] or spots
+
+    def aim(self, action: dict, typing: bool = False) -> tuple[dict, str] | Result:
+        """Đổi chữ, số hoặc tọa độ model nêu ra chỗ bấm (phần nghìn), kèm tên chỗ sẽ bấm. `typing`: ngay sau đó là gõ chữ nên đích là ô nhập. Số và chữ lệch nhau thì tin chữ, miễn là cả màn hình chỉ có một chỗ đủ chắc; không thì báo lại, chưa bấm."""
+        a, mark, label = dict(action), str(action.get("mark") or ""), str(action.get("label") or "")
+        if "x" not in NEED[a["type"]]: return Result("error", f"{a['type']} không nhận mark hay label; chưa làm thao tác nào", next="click vào ô trước, rồi mới key") if mark else (a, "")
+        if not documents.plain(label): label = ""  # biểu tượng như ×, +: không có chữ để đối chiếu
+        if not (mark or label): return self.place(a) if "click" in a["type"] and self.screen and "x" in a and "y" in a else (a, "")
+        assert self.screen
+        beside, field, right, sure = bool(a.get("x")) and "y" not in a, bool(FIELD.search(label)), [], []  # chỉ kèm x là ô trống cùng hàng với nhãn
+        if (typing or field or LIST_WORD.search(label)) and label and (spot := self.field(KIND_WORD.sub("", label), a)): return self.into(a, spot)
+        box = self.marks[mark] if mark in self.marks and self.marks[mark].box and not beside else None
+        if box and (typing or field or not box.text) and not BUTTON.match(box.text) and (not documents.find_marks(label, self.marks) or any(documents.likeness(label, word) for word in (*box.names, box.text))): return self.into(a, mark)
+        for name in dict.fromkeys(filter(None, [label, KIND_WORD.sub("", label)])):
+            if not sure and (found := documents.find_marks(name, self.marks)): label, right, sure = name, found, [n for n in found if documents.likeness(name, self.marks[n][-1]) >= 2]
+        if len(sure) > 1 and mark not in sure and not beside: sure = self.choose(label, sure)
+        if len(right) > 1 and mark in right: self.chosen[documents.plain(label)] = self.marks[mark][:2]
+        shown = documents.plain(self.marks[mark][-1]) if mark in self.marks else ""
+        empty = field and mark in self.marks and len(shown) < 3  # khung ô trống OCR chỉ đọc ra vài ký tự rác: tin số
+        if field and right and not beside and not empty: return Result("error", f"{label!r} là nhãn, bấm vào nhãn thì con trỏ không vào ô; chưa làm thao tác nào", "\n".join(self.where(n) for n in right[:4]), next="gọi lại với label này kèm x của ô nếu ô cùng hàng, hoặc x, y của ô")
+        if mark in self.marks and (empty or not label or mark in right or shown.startswith(documents.plain(label)) or beside and len(sure) != 1): spot = mark
+        elif len(sure) == 1: spot = sure[0]
+        elif not mark and "x" in a and "y" in a: return self.place(a)
+        elif right: return Result("error", f"chữ {label!r} chưa rõ là chỗ nào; chưa làm thao tác nào", "\n".join(self.where(n) for n in right[:8]), next="chọn một chỗ ở trên bằng mark, hoặc bằng x, y")
+        else: return Result("error", f"màn hình không có chữ {label!r}; chưa làm thao tác nào" if label else f"ảnh gần nhất không có số {mark}; chưa làm thao tác nào", next="nhìn lại ảnh mới nhất, chép đúng chữ, hoặc bấm bằng x, y")
+        (x, y), (*_, text), wide, (width, height) = documents.center_of("" if spot == mark and spot not in right else label, self.marks[spot]), self.marks[spot], self.marks[spot].wide, self.screen.size
+        if beside: return self.into(a, near) if (near := self.field(label, a, y)) else (a | {"y": y * 1000 / height}, f"ô cùng hàng với {text!r}")
+        for scale_x, scale_y in ((width / 1000, height / 1000), (1, 1)) if spot != mark and "x" in a and "y" in a else ():  # model lẫn giữa phần nghìn và điểm ảnh
+            if abs(a["y"] * scale_y - y) <= 18 and abs(a["x"] * scale_x - x) > wide / 2 + 30: return a | {"x": a["x"] * scale_x * 1000 / width, "y": y * 1000 / height}, f"ô cùng hàng với {text!r}"
+        return a | {"x": x * 1000 / width, "y": y * 1000 / height}, self.name_of(spot)
+
+    def where(self, spot: str) -> str:
+        assert self.screen
+        mark = self.marks[spot]
+        return f"- {self.name_of(spot)}: " + (f"số {spot}, " if spot.isdigit() else "") + f"x {mark.x * 1000 // self.screen.width}, y {mark.y * 1000 // self.screen.height}"
+
+    def copy_screen_rules(self, picture: documents.Image.Image, title: str) -> str:
+        """Đang mở quy chế trên màn hình: chép các dòng chữ đọc chắc để giữ lại suốt đề, vì ảnh chỉ còn trong lịch sử hai lượt. Trả lời nhắn cho model."""
+        if not RULE_TITLE.search(title) and not RULE_FILE.search(title): return ""
+        lines, have = documents.text_lines(picture), self.screen_rules
+        if not any(CLAUSE.search(line) for line in lines) and not have: return ""
+        self.screen_rules = documents.merge_lines(have, lines)[:config.SCREEN_RULE_LINES]
+        if len(lines) < 4: return "vùng đang hiện gần như không có chữ: đã cuộn quá phần có chữ, cuộn ngược 2 nấc hoặc sang việc khác"
+        return f"đã chép {len(self.screen_rules)} dòng quy chế vào phần Quy chế ở đầu hội thoại, không cần mở lại; chỉ cuộn tiếp nếu phần dưới còn chữ"
+
     async def gui_action(self, actions: list, region: list | None = None) -> Result:
-        """Kiểm khuôn từng thao tác, đổi số trên ảnh hoặc tọa độ phần nghìn ra điểm ảnh, chạy lần lượt, trả ảnh màn hình đã đánh số hoặc một vùng đã phóng to."""
+        """Kiểm khuôn từng thao tác, đổi chữ, số hoặc tọa độ phần nghìn ra điểm ảnh, chạy lần lượt, trả ảnh màn hình đã đánh số hoặc một vùng đã phóng to."""
+        blind = self.screen is None and bool(actions)  # chưa có ảnh nào thì chưa biết bấm vào đâu: chụp trước, không làm mất lượt
+        actions, region = tidy_actions([] if blind else actions, region)
         if region and not (len(region) == 4 and 0 <= region[0] < region[2] <= 1000 and 0 <= region[1] < region[3] <= 1000): return Result("error", f"region sai: {region}; chưa làm thao tác nào", next="4 số từ 0 đến 1000 [trái, trên, phải, dưới], ví dụ [500, 0, 1000, 500] là góc trên phải")
-        need = {"click": ("x", "y"), "double_click": ("x", "y"), "drag": ("x", "y", "to_x", "to_y"), "type": ("text",), "key": ("keys",), "scroll": ("x", "y", "dy"), "wait": ("seconds",)}
-        clean, words, before = [], [], self.screen
+        clean, words, before, need, typed, picked, moved, held = [], [], self.screen, NEED, [], False, False, False  # picked, moved: trong lần gọi này đã đụng tới ô lý do, đã bấm chỗ khác không phải để gõ chữ; held: dừng lại trước nút Từ chối; typed: chữ đã gõ kèm điểm bấm ngay trước đó, để đọc lại đúng ô đó
         width, height = before.size if before else (0, 0)
         for i, a in enumerate(actions):
             if not isinstance(a, dict) or a.get("type") not in need: return Result("error", f"thao tác {i + 1} sai loại: {str(a)[:120]}", next=f"type là một trong {list(need)}")
-            a = {k: v for k, v in a.items() if v is not None}
-            if mark := a.pop("mark", None):
-                if "x" not in need[a["type"]]: return Result("error", f"thao tác {i + 1}: {a['type']} không nhận mark; chưa làm thao tác nào", next="click vào ô bằng mark trước, rồi mới type hoặc key")
-                if str(mark) not in self.marks: return Result("error", f"thao tác {i + 1}: ảnh gần nhất không có số {mark}; chưa làm thao tác nào", next="nhìn lại số trên ảnh mới nhất; chữ không có số thì dùng x, y")
-                x, y, word = self.marks[str(mark)]
-                beside = bool(a.get("x")) and "y" not in a  # chỉ kèm x là ô trống cùng hàng với nhãn
-                if (label := str(a.get("label", ""))) and not beside and str(mark) not in (right := documents.find_marks(label, self.marks)):
-                    return Result("error", f"thao tác {i + 1}: số {mark} là chữ {word!r}, không phải {label!r}; chưa làm thao tác nào", next=f"chữ đó mang số {', '.join(right[:5])}" if right else "không có số nào mang chữ đó: nhìn lại ảnh, hoặc bấm bằng x, y")
-                a |= {"x": a["x"] if beside else x * 1000 / width, "y": y * 1000 / height}
-                words.append(f"{word!r}")
-            if a["type"] == "scroll": a = {"x": 500, "y": 500, **a, "dy": max(-10, min(10, int(a.get("dy", 5)) or 5))}
+            fill, after = bool(a.pop("fill", False)), actions[i + 1] if i + 1 < len(actions) and isinstance(actions[i + 1], dict) else {}
+            aimed = self.aim(a, fill or after.get("type") == "type" or [str(k).lower() for k in after.get("keys") or []] == ["ctrl", "a"])
+            if isinstance(aimed, Result): aimed.summary = f"thao tác {i + 1}: {aimed.summary}"; return aimed
+            a, word = aimed
+            if fill and "x" not in actions[i] and not ((spot := self.hit(a["x"] * width / 1000, a["y"] * height / 1000)) and self.marks[spot].box): return Result("error", f"thao tác {i + 1}: không thấy ô nhập nào của {word}; chưa làm thao tác nào", next="gọi type kèm mark là số nền xanh cạnh ô, hoặc x, y của chính ô đó")
+            if REJECT.match(word) and (held := self.check_reason(picked, moved)):
+                if clean: break  # làm phần trước nút Từ chối (thường là chọn bản ghi) rồi trả ảnh để soi ô lý do
+                return Result("warning", self.reason_shown(), next=prompts.CHECK_REASON, images=[self.view])
+            if word: words.append(word)
+            if a["type"] == "scroll": a = {"x": 500, "y": 500, **a, "dy": max(-config.SCROLL_STEPS, min(config.SCROLL_STEPS, int(a.get("dy", 4)) or 4))}
             if a["type"] == "key" and isinstance(a.get("keys"), str): a["keys"] = [k for k in re.split(r"[+\s]+", a["keys"]) if k]
             if a["type"] == "wait": a["seconds"] = max(0.1, min(10, float(a.get("seconds", 1))))
             if missing := [k for k in need[a["type"]] if k not in a]: return Result("error", f"thao tác {i + 1} ({a['type']}) thiếu {missing}", next="chưa làm thao tác nào; gọi lại cho đủ")
             points = {k: float(a[k]) for k in need[a["type"]] if k in ("x", "y", "to_x", "to_y")}
-            if points and not before: return Result("error", "chưa xem màn hình lần nào, chưa làm thao tác nào", next="gọi với actions rỗng để xem trước rồi mới bấm")
             if not all(0 <= v <= 1000 for v in points.values()): return Result("error", f"thao tác {i + 1} có tọa độ ngoài 0..1000: {points}; chưa làm thao tác nào", next="x, y là phần nghìn chiều rộng, chiều cao màn hình, không phải điểm ảnh")
             a |= {k: min((side := height if k.endswith("y") else width) - 1, round(v * side / 1000)) for k, v in points.items()}
             if a["type"] == "type" and len(a["text"]) > 2000: return Result("error", "chuỗi gõ quá 2.000 ký tự", next="chia thành nhiều thao tác type")
             if a["type"] != "type" or a["text"]: clean.append({k: a[k] for k in ("type", *need[a["type"]])})
+            if a["type"] == "type": typed.append((a["text"], next(((c["x"], c["y"]) for c in reversed(clean) if "click" in c["type"]), None)))
+            if "click" in a["type"]: typed = typed if fill or after.get("type") in ("type", "key") else []  # bấm nút thì màn hình có thể sang trang khác, không soi chữ đã gõ nữa
+            if a["type"] == "key" and (a["keys"][-1:] in (["Return"], ["Enter"]) or a["keys"][0].lower() in ("ctrl", "alt") and a["keys"][-1].lower() != "a"): typed = []
+            if fill and (spot := self.hit(a["x"], a["y"])) and self.marks[spot].box: clean.append({"type": "key", "keys": ["ctrl", "a"]})  # chỉ xóa chữ cũ khi chắc là ô nhập: ctrl+a ở chỗ khác bôi đen cả trang
+            moved |= "click" in a["type"] and not fill and after.get("type") != "type"
+            if "click" in a["type"]: picked |= bool(REASON_CODE.search(f"{word} {actions[i].get('label')}")) or bool((box := self.reason_box()) and box == self.marks.get(self.hit(a["x"], a["y"])))
         moves = [a for a in clean if a["type"] != "wait"]
-        old = next((outcome for shot, done, outcome in self.tried if done == moves and before and documents.same_screen(shot, before)), "") if moves else ""
-        if old: return Result("error", f"thao tác y hệt đã làm trên đúng màn hình này ở {old}; lần này CHƯA làm", next=prompts.SAME_ACTION, images=[self.view])
+        old = [(outcome, frozen) for shot, done, outcome, frozen in self.tried if done == moves and before and documents.same_screen(shot, before)] if moves else []
+        if old and old[-1][1]: return Result("error", f"thao tác y hệt đã làm trên đúng màn hình này ở {old[-1][0]}; lần này CHƯA làm", next=prompts.SAME_ACTION, images=[self.view])
         try: report = await self.helper("gui", 100, actions=clean, base=self.gui_base)
         except (RuntimeError, ValueError) as err: return Result("error", "màn hình không phản hồi", str(err)[:400], next="chờ 2 giây rồi chụp lại bằng actions rỗng")
         local = self.local / "screen.png"
         await self.env.download_file(f"{WORK}/screen.png", local)
         self.screen = picture = documents.Image.open(local).convert("RGB")
         same, title = before is not None and documents.same_screen(before, picture), report.get("title", "")
-        frozen = same and bool(moves)
-        if moves and before and not report["error"]: self.tried.append((before, moves, f"bước {self.step}, " + ("màn hình không đổi" if frozen else f"kết quả là cửa sổ {title!r}" if title else "màn hình có đổi")))
+        frozen, target = same and bool(moves), self.marks.get(self.hit(moves[-1]["x"], moves[-1]["y"])) if moves and "click" in moves[-1]["type"] else None
+        spots = [(a["x"], a["y"]) for a in moves if "x" in a]
+        idle = bool(moves) and before is not None and not same and "click" in moves[-1]["type"] and len(spots) == len(moves) and bool(self.pointer) and not (target and target.box and not target.text) and documents.only_pointer(before, picture, [*self.pointer, *spots])
+        self.pointer = spots[-1:] or self.pointer
+        if moves and before and not report["error"]: self.tried.append((before, moves, f"bước {self.step}, " + ("màn hình không đổi" if frozen else f"kết quả là cửa sổ {title!r}" if title else "màn hình có đổi"), frozen))
         (self.logs_dir / "screens").mkdir(exist_ok=True)
         (self.logs_dir / "screens" / f"{self.step:03d}.png").write_bytes(local.read_bytes())
         if region and not report["error"]:
             self.view, seen = documents.data_url(documents.crop(picture, region)), f"vùng {region} đã phóng to; tọa độ bấm vẫn tính theo toàn màn hình"
-            if not same: self.marks = {}  # model chưa thấy số nào của màn hình mới
+            if not same: self.marks = {f"~{n}": spot for n, spot in (await asyncio.to_thread(documents.number_labels, picture))[1].items()}  # model chưa thấy số nào của màn hình mới, nhưng vẫn bấm được theo chữ
         else:
             numbered, self.marks = await asyncio.to_thread(documents.number_labels, picture)
             self.view, seen = documents.png_url(numbered), "màn hình hiện tại"
             if self.marks: numbered.save(self.logs_dir / "screens" / f"{self.step:03d}_so.jpg", quality=80)
-        did = f"{report['done']} thao tác" + (f" (bấm chữ {', '.join(words)})" if words else "")
+        hint = "" if same else await asyncio.to_thread(self.copy_screen_rules, picture, title) or self.copy_screen(title)
+        if len(old) >= 2: hint = prompts.OPENED_AGAIN
+        did = f"{report['done']} thao tác" + (f" (bấm {', '.join(words)})" if words else "")
         where = f"; cửa sổ: {title}" if title else ""
+        blanks = "; ".join(f"số {n}: {self.name_of(n)}" for n, m in self.marks.items() if m.box and not m.text and m.names and n.isdigit())
         if report["error"]: return Result("error", f"làm được {report['done']}/{report['total']} thao tác{where}", report["error"], next="xem ảnh để biết đang ở đâu rồi làm tiếp", images=[self.view])
+        if held: return Result("warning", f"đã làm {did}; {self.reason_shown()}{where}", next=prompts.CHECK_REASON, images=[self.view])
         if frozen: return Result("error", f"đã làm {did} nhưng màn hình KHÔNG đổi{where}", next="gọi một thao tác wait 1 giây để xem lại; vẫn không đổi thì bấm trượt hoặc đã cuộn hết: nhìn lại ảnh, bấm bằng mark, đổi điểm bấm hoặc dùng bàn phím, không lặp y nguyên", images=[self.view])
-        return Result("ok", f"đã làm {did}, ảnh là {seen}{where}", images=[self.view])
+        lost = [text[:40] for text, point in typed if not self.typed_there(text, point, picture)]
+        if lost: return Result("warning", f"đã làm {did} nhưng KHÔNG thấy chữ vừa gõ {lost} trên màn hình{where}", next=prompts.NOT_TYPED, images=[self.view])
+        self.composing |= any("@" in text for text, _ in typed) or any(re.search(r"'\W*(trả lời|soạn)", w, re.I) for w in words)
+        if not idle and (any(map(COMMIT.match, words)) or any(a["type"] == "key" and [k.lower() for k in a["keys"]] in (["ctrl", "s"], ["ctrl", "return"]) for a in moves)): self.saved |= {"lưu", "thư"} if self.composing else {"lưu"}
+        if idle: return Result("warning", f"đã làm {did} nhưng ngoài con trỏ chuột thì màn hình không có gì đổi: cú bấm KHÔNG có tác dụng{where}", next=prompts.NO_EFFECT, images=[self.view])
+        if blind: return Result("warning", f"trước lần này chưa có ảnh nào nên harness chỉ chụp màn hình, CHƯA làm thao tác nào{where}", next="nhìn ảnh rồi gọi thao tác", images=[self.view])
+        return Result("ok", f"đã làm {did}, ảnh là {seen}{where}", f"ô nhập trống (số nền xanh): {blanks}" if blanks and not region else "", next=hint, images=[self.view])
+
+    def typed_there(self, text: str, point: tuple[int, int] | None, picture: documents.Image.Image) -> bool:
+        """Chữ vừa gõ có nằm trong đúng ô đã bấm không; không biết ô nào, hoặc máy không đọc được ô đó, thì tìm trên cả màn hình."""
+        spot = self.hit(*point) if point else ""
+        mark = self.marks.get(spot)
+        if not mark or not mark.box: return documents.shows(text, self.marks)
+        return documents.shows(text, {spot: mark}) if mark.text else not documents.is_blank(picture, mark.box) if len(documents.plain(text)) >= 4 else True
+
+    def copy_screen(self, title: str) -> str:
+        """Chép chữ của màn hình vừa mở vào phần Đã xem, vì ảnh chỉ còn trong lịch sử hai lượt. Lấy trọn khúc từ dòng mới đầu tiên tới dòng mới cuối cùng; gần như không có số liệu mới thì thôi. Trả lời nhắc cho model."""
+        assert self.screen
+        lines = documents.rows(self.marks, *((75, self.screen.height - 35) if "Chromium" in title else ()))  # bỏ thanh thẻ, thanh địa chỉ và thanh tác vụ
+        have = {documents.plain(line) for copy in self.copies for line in copy.splitlines()}
+        new = [i for i, line in enumerate(lines) if documents.plain(line) not in have]
+        if sum(bool(re.search(r"\d", lines[i])) for i in new) < 2: return ""
+        self.copies.append(f"## bước {self.step}{title and f', {title}'}\n" + "\n".join(lines[new[0]:new[-1] + 1]))
+        while len(self.copies) > 1 and sum(map(len, self.copies)) > config.COPY_CHARS: self.copies.pop(0)
+        return prompts.COPIED
+
+    def reason_box(self) -> documents.Mark | None: return next((m for m in self.marks.values() if m.box and not BUTTON.match(m.text) and any(re.search("lydo|^mald$", documents.plain(name)) for name in m.names)), None)
+
+    def reason_value(self) -> str | None:
+        """Mã ô lý do đang hiện; None là màn hình không có ô lý do. Máy đọc chữ có khi gộp cả nhãn lẫn ô thành một cụm "Mã lý do khi từ chối: HET_PHEP"."""
+        if box := self.reason_box(): return box.text
+        return next((value for m in self.marks.values() if "lydo" in documents.plain(m.text) and re.fullmatch(r"\W*[A-Z]{2,}[A-Z_ ]+\W*", value := m.text.rpartition(":")[2])), None)
+
+    def reason_shown(self) -> str: return f"CHƯA bấm Từ chối: ô lý do đang là {(self.reason_value() or '').strip() or '(trống)'!r}"
+
+    def check_reason(self, picked: bool, moved: bool) -> bool:
+        """Có nên dừng trước nút Từ chối không, vì từ chối rồi thì không sửa lại được. Cho qua khi note nêu đúng mã mà ô lý do đang hiện và chỉ mã đó; vừa bấm chỗ khác (thường là chọn bản ghi) trong cùng lần gọi thì ô có thể đã đổi nên phải xem lại, trừ khi chính model vừa chọn mã. Đã dừng mà bước kế tiếp vẫn bấm thì cho qua."""
+        asked, self.asked_reason, value, named = self.step - self.asked_reason <= 1, -9, self.reason_value(), REASON_CODE.findall(self.note)
+        if asked or picked or value is None: return False
+        matches = bool(value) and (all(documents.likeness(code, value) >= 2 for code in named) if named else documents.plain(value) in documents.plain(self.note))
+        if moved or not matches: self.asked_reason = self.step
+        return moved or not matches
 
     async def calculate(self, code: str) -> Result:
         if problem := calc_error(code): return Result("error", problem, next="chỉ tính toán thuần, ghi dữ liệu trực tiếp trong code")
@@ -443,6 +648,7 @@ class Tools:
         name = PurePosixPath(filename.removeprefix(checks.OUTPUT).lstrip("/"))
         if ".." in name.parts or not name.name: return Result("error", "tên tệp không hợp lệ", next="chỉ ghi trong /app/output")
         target = f"{checks.OUTPUT}/{name}"
+        if len(name.parts) > 1 and target not in self.contract.files and not self.contract.folders: return Result("error", f"chưa ghi: đề không yêu cầu tệp {target}", next="ghi chú của bạn thì để trong note; tệp kết quả thì đặt thẳng trong /app/output")
         problems = checks.check_file(target, content.encode(), self.contract)
         if problems: return Result("error", "chưa ghi, nội dung sai khuôn", "\n".join(problems), next="sửa rồi ghi lại")
         local = self.local / "output.tmp"
@@ -460,6 +666,8 @@ class Tools:
         bad = [f"{e['url']} -> {e['state']} HTTP {e['status']} {e['message'][:100]}" for e in self.ledger.values() if e["state"] != "ok"]
         return f"{states.count('ok')} yêu cầu đã gửi thành công" + (f"; {len(bad)} mục chưa xong:\n" + "\n".join(bad[:10]) if bad else "")
 
+    def has_written(self) -> bool: return any(e["state"] == "ok" for e in self.ledger.values())
+
     async def outputs_ok(self) -> bool:
         """Đã có kết quả dùng được chưa (dùng khi gateway hỏng để quyết định kết thúc hay để kit chạy lại)."""
         return not self.contract.no_output and not await checks.check_outputs(self.env, self.contract)
@@ -468,10 +676,16 @@ class Tools:
         restored = await checks.restore(self.env, self.before, self.instruction) if self.before and (self.contract.files or self.contract.folders) else []
         errors = await checks.check_outputs(self.env, self.contract)
         if restored: log.info("đã khôi phục tệp đầu vào: %s", restored)
+        errors += await self.lost_sheets() if self.finish_rounds == 0 else []
+        if self.pending and self.seconds_left() <= config.WRITE_ONLY_SECONDS: await self.send_pending()
+        elif self.pending and self.finish_rounds == 0: errors.append(prompts.unsent_note(self.pending))
         errors += [f"yêu cầu chưa thành công: {e['url']} HTTP {e['status']} {e['message'][:120]}" for e in self.ledger.values() if e["state"] in ("failed", "unknown")][:5] if self.finish_rounds == 0 else []
+        errors += [f"bản ghi vừa tạo còn trống: {url}: {what}" for url, what in list(self.hollow.items())[:3]] if self.finish_rounds == 0 else []
         unread = [] if self.asked_unread else await self.unread()
         if unread: self.asked_unread = True; errors.append(f"các tệp này chưa thấy được đọc: {unread[:12]}; đọc rồi hãy kết thúc, đã đọc bằng code thì gọi finish lại")
-        if self.mode == "web" and not self.asked_write and not any(e["state"] == "ok" for e in self.ledger.values()): self.asked_write = True; errors.append(prompts.NOTHING_SENT)
+        if self.mode == "web" and not self.asked_write and not self.has_written(): self.asked_write = True; errors.append(prompts.NOTHING_SENT)
+        wanted = "" if not self.mode.startswith("gui") or self.asked_write else "thư" if MAIL_TASK.search(self.instruction) else "lưu" if self.contract.no_output else ""
+        if wanted and wanted not in self.saved: self.asked_write = True; errors.append(prompts.NOT_SAVED)
         if errors and self.finish_rounds < config.MAX_CHECK_ROUNDS and self.seconds_left() > config.WRITE_ONLY_SECONDS:
             self.finish_rounds += 1
             return Result("error", "chưa kết thúc được", "\n".join(f"- {e}" for e in errors[:12]), next="sửa đúng các chỗ trên rồi gọi finish")
@@ -479,6 +693,22 @@ class Tools:
             self.reviewed = True
             if doubts := await self.last_look(summary): return doubts
         return Result("ok", "hoàn thành" + (f", còn lỗi: {errors[:3]}" if errors else ""), done=True)
+
+    async def lost_sheets(self) -> list[str]:
+        """Tệp Excel nộp dựng từ một tệp gốc (có chung sheet) mà thiếu sheet của tệp đó, hoặc thêm sheet khi đề cấm."""
+        def is_book(path: str) -> bool: return path.lower().endswith((".xlsx", ".xlsm"))
+        sources, errors = [p for _, p in self.app_files if is_book(p) and not p.startswith(checks.OUTPUT)][:5], []
+        try:
+            for path in filter(is_book, self.contract.files if sources else []):
+                have, originals = await self.sheet_names(path), [await self.sheet_names(p) for p in sources]
+                origin = max(originals, key=lambda names: len(set(names) & set(have)))
+                if not set(origin) & set(have): continue
+                if gone := [s for s in origin if s not in have]: errors.append(f"{PurePosixPath(path).name}: mất sheet {gone} của tệp gốc; đề không bảo bỏ thì mở tệp gốc bằng openpyxl, ghi thêm vào đó rồi lưu lại")
+                if (extra := [s for s in have if s not in origin]) and "không thêm sheet" in self.instruction.lower(): errors.append(f"{PurePosixPath(path).name}: thừa sheet {extra}, đề bảo không thêm sheet")
+        except Exception as err: log.warning("không so được sheet: %s", err)  # tệp hỏng đã có check_outputs báo
+        return errors
+
+    async def sheet_names(self, path: str) -> list[str]: return openpyxl.load_workbook(await self._fetch(path), read_only=True).sheetnames
 
     async def unread(self) -> list[str]:
         """Tài liệu đầu vào chưa từng xuất hiện trong lệnh hay kết quả nào, và tệp trên web chưa tải về lần nào (chỉ thấy tên trong danh sách thì chưa tính là đọc)."""

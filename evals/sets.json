@@ -48,5 +48,21 @@
   "d6.cong-tac-phi.s0101",
   "d2.duyet-chi-quy.s0101",
   "d1.duyet-phieu-chi-gui.s0105"
+ ],
+ "R": [
+  "d1.duyet-phieu-chi-gui.s0105",
+  "d2.duyet-don-nghi-phep.s0100",
+  "d5.cap-nhat-thong-tin-khach.s0102",
+  "d5.chon-nha-cung-cap.s0101",
+  "d6.duyet-nghi-phep.s0100",
+  "d6.han-muc-cong-no.s0100",
+  "d6.ap-dung-ma-giam-gia.s0104",
+  "d5.don-hang-b2b.s0101",
+  "d5.doi-chieu-ba-ben.s0100",
+  "d3.phan-tich-nhat-ky.s0102",
+  "d2.max-theo-nhom.s0101",
+  "d6.hoan-tien.s0106",
+  "d2.duyet-chi-quy.s0101",
+  "d1.nhap-kho-theo-giao-hang.s0106"
  ]
 }

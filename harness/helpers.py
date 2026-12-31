@@ -544,23 +544,30 @@ def _confirm_step(page: dict, sent: dict) -> tuple[str, dict] | None:
     return None
 
 
+def _hollow(page: dict) -> str:
+    """Trang của một bản ghi còn bảng 0 dòng và có form để điền tiếp (đơn hàng mới lập chưa có mặt hàng): tả bảng và các form đó. Đủ rồi thì trả rỗng."""
+    bare = [t for t in page["tables"] if not t["rows"]]
+    forms = [f for f in page["forms"] if f["method"] == "POST" and any(x["type"] != "hidden" for x in f["fields"].values())]
+    return "; ".join([f"bảng {t['caption']!r} 0 dòng, cột {t['columns']}" for t in bare] + ["form " + _form_text(f)[:400] for f in forms]) if bare and forms else ""
+
+
 def send_requests(items: list[dict]) -> list[dict]:
     """Gửi lần lượt, không tự gửi lại, dừng ở lỗi đầu tiên. Phần mềm hỏi xác nhận thì xác nhận luôn, vì harness đã bắt xem trước. Mỗi mục: {url, data | json, method?}."""
     done = []
     for i, item in enumerate(items):
         res, sent, confirmed, pending = request(item["url"], item.get("data"), item.get("json"), item.get("method") or "POST"), item.get("data") or {}, False, False
-        message = ""
+        message = hollow = ""
         for _ in range(3):
             if "html" not in res["type"]: message = res["body"].decode("utf-8", "replace"); break
             parser = PageParser(res["url"]); parser.feed(res["body"].decode("utf-8", "replace"))
             page = parser.result()
-            message = " / ".join([page["title"], *page["text"][:4]])
+            message, hollow = " / ".join([page["title"], *page["text"][:4]]), _hollow(page)
             step = _confirm_step(page, sent) if res["status"] == 200 and "json" not in item else None
             pending = step is not None or bool(res["status"] == 200 and page["forms"] and re.search(r"xác nhận", " ".join([page["title"], *page["text"][:3]]), re.I))
             if step is None: break
             (action, sent), confirmed = step, True
             res = request(action, sent)
-        done.append({"index": i, "status": res["status"], "url": res["url"], "message": ("(đã qua bước xác nhận) " if confirmed else "") + message[:300], "pending": pending})
+        done.append({"index": i, "status": res["status"], "url": res["url"], "message": ("(đã qua bước xác nhận) " if confirmed else "") + message[:300], "pending": pending, "hollow": hollow})
         if pending or not 200 <= res["status"] < 400: break
     return done
 
