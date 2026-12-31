@@ -187,4 +187,10 @@ The unit tests and the container tests in `test_e2e.py` pass on version 2.2.7. T
 
 ## Keeping the project safe
 
+This repository contains only the team's harness, its tests and our evaluation data. It does not include the organizers' starter kit, task files or graders, and it does not include our technical report, Dockerfile or image. To run anything you need the kit from the organizers.
+
+The harness code has no stored answers and no script written for a particular task. When it runs, it calls only the three models the organizers provide, through their gateway, and it receives the gateway address and API key at run time. No API key is stored in this repository.
+
+One folder needs care. `evals/answers/` holds our hand-made answers for 33 public tasks, and they repeat some sample data from those tasks. Only `evaluate.py` and the tests read them. The harness never does, and they were not part of our submission.
+
 Never commit `.env.team` or an API key, and check logs and screenshots before you share them. Do not edit the job folder of a batch you plan to submit, because the contest rules forbid it. Keep this repository private while the contest is running.
