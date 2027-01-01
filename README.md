@@ -1,23 +1,23 @@
-# UnhappyC harness for VNPT AI Hackathon 2026, Track 2
+# Harness của đội UnhappyC, VNPT AI Hackathon 2026, Track 2
 
-This is team UnhappyC's agent harness for Track 2, "The Builder". It drives the three VNPT AI models (V Flash, V Swift and V Pro) through office work on files, web applications and a virtual desktop. The current version is 2.2.7, the one we submitted for round 2. It scored 86.3 in the public round.
+Đây là harness của đội UnhappyC cho Track 2, "The Builder". Harness điều khiển ba mô hình VNPT AI (V Flash, V Swift và V Pro) làm việc văn phòng trên tệp, ứng dụng web và màn hình ảo. Phiên bản hiện tại là 2.2.7, cũng là bản đội đã nộp cho vòng 2. Bản này đạt 86,3 điểm ở vòng 1.
 
-The repository holds the harness, its tests and our evaluation data. To run it you also need the organizers' starter kit, which contains the example and public tasks, and the team's API key.
+Kho mã này chứa harness, bộ kiểm thử và dữ liệu đánh giá của đội. Để chạy được, bạn cần thêm bộ kit của ban tổ chức (trong đó có đề ví dụ và đề public) và API key của đội.
 
-If you are new here, start with the tutorial. If you already have the harness running, the how-to guides cover common jobs, the reference lists options and files, and the explanation describes how it works and where it still fails.
+Nếu mới dùng lần đầu, hãy bắt đầu từ phần "Chạy thử lần đầu". Nếu đã chạy được harness, phần "Cách làm từng việc" hướng dẫn các việc thường gặp, phần "Tra cứu" liệt kê tùy chọn và tệp, còn phần "Giải thích" nói về cách harness hoạt động và những chỗ còn hạn chế.
 
-## Tutorial: your first run
+## Chạy thử lần đầu
 
-In this tutorial you will install the harness into the kit and solve one easy example task. You need Linux or WSL, Docker running, and a kit that passes `track2 doctor` with `.env.team` in its root folder.
+Trong phần này, bạn sẽ cài harness vào kit và giải một đề ví dụ dễ. Bạn cần Linux hoặc WSL, Docker đang chạy, và một bộ kit đã qua được lệnh `track2 doctor` với tệp `.env.team` nằm ở thư mục gốc.
 
-First, download the harness and install Tesseract with its Vietnamese data. The harness uses it to read text in images.
+Trước hết, tải harness về và cài Tesseract kèm dữ liệu tiếng Việt. Harness dùng Tesseract để đọc chữ trong ảnh.
 
 ```bash
 git clone https://github.com/CuongMe/vnpt-aihackathon-track2-buv-UnhappyC.git ~/harness-unhappyc
 sudo apt install -y tesseract-ocr tesseract-ocr-vie
 ```
 
-Next, go to the root of the kit, activate the environment where you installed it, and copy the files in. If the kit already has folders named `harness`, `tests` or `evals`, rename them first so the two versions do not mix.
+Tiếp theo, vào thư mục gốc của kit, kích hoạt môi trường đã cài kit rồi chép các tệp vào. Nếu kit đã có sẵn thư mục tên `harness`, `tests` hoặc `evals`, hãy đổi tên chúng trước để hai phiên bản không lẫn vào nhau.
 
 ```bash
 cd path/to/kit
@@ -26,78 +26,78 @@ pip install openpyxl pdfplumber
 cp -r ~/harness-unhappyc/{harness,tests,evals,evaluate.py} .
 ```
 
-Now run the task.
+Giờ thì chạy đề.
 
 ```bash
 track2 run -p tasks/examples -i d2.tra-nhieu-ma.s0004 --agent-import-path harness.agent:HarnessAgent --ak round=1 -n 1 --job-name first-run
 ```
 
-When it finishes, check the score.
+Chạy xong, xem điểm bằng lệnh sau.
 
 ```bash
 grep -o '"reward": *[0-9.]*' jobs/first-run/*__*/result.json
 ```
 
-A reward of 1.0 means the task was solved and your setup works.
+Điểm 1.0 nghĩa là đề đã được giải đúng và phần cài đặt của bạn hoạt động tốt.
 
-## How-to guides
+## Cách làm từng việc
 
-All commands run from the root of the kit. Give every run a new `--job-name`.
+Mọi lệnh đều chạy từ thư mục gốc của kit. Mỗi lần chạy, hãy đặt một `--job-name` mới.
 
-### Run all the example tasks
+### Chạy tất cả đề ví dụ
 
-Leave out `-i` to run the six examples, which are the only tasks with a local grader.
+Bỏ `-i` để chạy cả sáu đề ví dụ. Đây là những đề duy nhất có bộ chấm trên máy.
 
 ```bash
 track2 run -p tasks/examples --agent-import-path harness.agent:HarnessAgent --ak round=1 -n 1 --job-name examples
 ```
 
-### Run a public task
+### Chạy một đề public
 
-Public tasks come without a grader. Replace the task name with any folder in `tasks/public`.
+Đề public không kèm bộ chấm. Thay tên đề bằng tên bất kỳ thư mục nào trong `tasks/public`.
 
 ```bash
 track2 run -p tasks/public -i d2.max-theo-nhom.s0101 --agent-import-path harness.agent:HarnessAgent --ak round=1 -n 1 --job-name public-one
 ```
 
-### Score a run
+### Chấm một lần chạy
 
-`evaluate.py` prints one line per task with the result, tokens, time and number of steps. It reads the job folder only and calls no model.
+`evaluate.py` in mỗi đề một dòng, gồm kết quả, số token, thời gian và số bước. Lệnh này chỉ đọc thư mục job, không gọi mô hình nào.
 
 ```bash
 python evaluate.py jobs/public-one
 ```
 
-It uses the kit's grader for example tasks and our hand-made answers for 33 public tasks. For any other public task you have to read the output and judge it yourself.
+Với đề ví dụ, lệnh dùng bộ chấm của kit. Với 33 đề public, lệnh dùng đáp án do đội tự làm tay. Các đề public còn lại thì bạn phải tự đọc kết quả và đánh giá.
 
-### Check a code change without spending tokens
+### Kiểm tra khi sửa mã mà không tốn token
 
-The checks run a linter, a type checker, the unit tests and a scan for leaked keys. They use a fake gateway, so no real model is called.
+Bộ kiểm gồm kiểm lỗi viết mã, kiểm kiểu dữ liệu, kiểm thử từng phần và quét xem có lộ key không. Tất cả chạy với gateway giả nên không gọi mô hình thật.
 
 ```bash
 pip install ruff pyright
 bash tests/check.sh
 ```
 
-Add `full` to also run the harness inside real task containers. This needs Docker and still costs no tokens.
+Thêm `full` để chạy harness trong container thật của đề. Cách này cần Docker và vẫn không tốn token.
 
 ```bash
 bash tests/check.sh full
 ```
 
-Passing these checks means the code runs correctly. It says nothing about how well the models solve tasks, so follow up with a real run on a few of them.
+Qua được bộ kiểm nghĩa là mã chạy đúng, chưa nói lên mô hình giải đề tốt đến đâu. Vì vậy, sau đó hãy chạy thật trên vài đề.
 
-### Try V Pro as the main model
+### Thử dùng V Pro làm mô hình chính
 
-Add `--ak main=pro` to any of the commands above.
+Thêm `--ak main=pro` vào bất kỳ lệnh `track2 run` nào ở trên.
 
-### Investigate a failed run
+### Tìm nguyên nhân khi một đề bị sai
 
-Open the task's folder inside `jobs/<job-name>/`. Compare the files in `artifacts/app/output/` with what the task asked for, then read `agent/trajectory.json` to find the step where the model went wrong. For desktop tasks, `agent/screens/` shows what the model saw. When you report a problem to the team, include the task name, the harness version and the trajectory file.
+Mở thư mục của đề trong `jobs/<job-name>/`. So các tệp trong `artifacts/app/output/` với yêu cầu của đề, rồi đọc `agent/trajectory.json` để tìm bước mà mô hình bắt đầu làm sai. Với đề màn hình, `agent/screens/` cho biết mô hình đã nhìn thấy gì. Khi báo lỗi cho đội, hãy gửi kèm tên đề, phiên bản harness và tệp trajectory.
 
-### Update to a newer version
+### Cập nhật lên phiên bản mới
 
-This deletes the copies inside the kit, so save any changes you made there first.
+Các lệnh dưới đây xóa bản đang có trong kit, nên hãy lưu lại những chỗ bạn đã sửa trước khi chạy.
 
 ```bash
 git -C ~/harness-unhappyc pull
@@ -105,92 +105,92 @@ rm -rf harness tests evals
 cp -r ~/harness-unhappyc/{harness,tests,evals,evaluate.py} .
 ```
 
-## Reference
+## Tra cứu
 
-### Options
+### Tùy chọn
 
-| Option | Effect |
+| Tùy chọn | Tác dụng |
 |---|---|
-| `--ak round=1` | Applies the round 1 quota. Without it the harness assumes the higher round 2 quota. |
-| `--ak main=pro` | Uses V Pro as the main model. The default is `swift`. |
-| `-n 1` | Runs one task at a time. The kit's default is 2. |
-| `-k 3` | Runs each task three times, to check stability. |
+| `--ak round=1` | Áp dụng hạn mức của vòng 1. Nếu không có, harness coi như đang dùng hạn mức cao hơn của vòng 2. |
+| `--ak main=pro` | Dùng V Pro làm mô hình chính. Mặc định là `swift`. |
+| `-n 1` | Chạy từng đề một. Mặc định của kit là 2. |
+| `-k 3` | Chạy mỗi đề ba lần để kiểm tra độ ổn định. |
 
-### Output of a run
+### Kết quả của một lần chạy
 
-Each attempt is stored in `jobs/<job-name>/<task>__<id>/`.
+Mỗi lượt làm bài được lưu ở `jobs/<job-name>/<task>__<id>/`.
 
-| Path | Content |
+| Đường dẫn | Nội dung |
 |---|---|
-| `result.json` | Timing, errors, and the reward for example tasks |
-| `agent/trajectory.json` | Every model step and tool result |
-| `agent/screens/` | Screenshots, for desktop tasks only |
-| `artifacts/app/output/` | The files the harness produced |
+| `result.json` | Thời gian, lỗi, và điểm của đề ví dụ |
+| `agent/trajectory.json` | Mọi bước của mô hình và kết quả của công cụ |
+| `agent/screens/` | Ảnh chụp màn hình, chỉ có ở đề màn hình |
+| `artifacts/app/output/` | Các tệp harness làm ra |
 
-### Harness files
+### Các tệp của harness
 
-The entry point is `harness.agent:HarnessAgent`. All files below are in `harness/`.
+Điểm vào là `harness.agent:HarnessAgent`. Mọi tệp dưới đây nằm trong `harness/`.
 
-| File | Responsibility |
+| Tệp | Nhiệm vụ |
 |---|---|
-| `agent.py` | Main loop, time limit, history compaction |
-| `model.py` | Model calls, quota, gateway errors, trajectory |
-| `tools.py` | Tools the model can call |
-| `documents.py` | Reading PDF, scans, docx and xlsx, and numbering text on screenshots |
-| `checks.py` | Checking the output before the task ends |
-| `helpers.py` | Helper functions available inside the task container |
-| `guard.py` | Blocking web writes sent directly from model code |
-| `prompts.py` | Text sent to the models |
-| `config.py` | Version, model roles, quotas and thresholds |
+| `agent.py` | Vòng lặp chính, giới hạn thời gian, rút gọn lịch sử |
+| `model.py` | Gọi mô hình, hạn mức, lỗi gateway, trajectory |
+| `tools.py` | Các công cụ mô hình được gọi |
+| `documents.py` | Đọc PDF, bản scan, docx và xlsx, đánh số chữ trên ảnh chụp màn hình |
+| `checks.py` | Kiểm tra kết quả trước khi kết thúc đề |
+| `helpers.py` | Các hàm hỗ trợ dùng được bên trong container của đề |
+| `guard.py` | Chặn lệnh ghi lên web gửi thẳng từ mã của mô hình |
+| `prompts.py` | Nội dung gửi cho các mô hình |
+| `config.py` | Phiên bản, vai trò của từng mô hình, hạn mức và các ngưỡng |
 
-### Test and evaluation files
+### Các tệp kiểm thử và đánh giá
 
-| Path | Content |
+| Đường dẫn | Nội dung |
 |---|---|
-| `tests/check.sh` | Runs all token-free checks |
-| `tests/test_units.py` | Unit tests, no Docker needed |
-| `tests/test_e2e.py` | Full harness in real task containers, with the fake gateway |
-| `tests/test_harbor.py` | The same through Harbor, with the kit's own settings |
-| `tests/fake_gateway.py`, `tests/docker_env.py` | Support code for the tests above |
-| `evaluate.py` | Scores one or more job folders |
-| `evals/answers/` | Hand-made answers for 33 public tasks |
-| `evals/sets.json` | Named groups of tasks. Set `K` holds seven tasks that version 2.2.1 got wrong, and set `R` holds fourteen tasks picked from the 2.2.3 run, mostly unfinished or wrong ones |
-| `evals/probe_rules.py` | Tests only the note V Pro writes before a task. **It calls the real model and spends tokens** |
+| `tests/check.sh` | Chạy toàn bộ phần kiểm không tốn token |
+| `tests/test_units.py` | Kiểm thử từng phần, không cần Docker |
+| `tests/test_e2e.py` | Chạy cả harness trong container thật của đề, với gateway giả |
+| `tests/test_harbor.py` | Như trên nhưng chạy qua Harbor, theo đúng thiết lập của kit |
+| `tests/fake_gateway.py`, `tests/docker_env.py` | Mã hỗ trợ cho các bài kiểm thử ở trên |
+| `evaluate.py` | Chấm một hoặc nhiều thư mục job |
+| `evals/answers/` | Đáp án làm tay cho 33 đề public |
+| `evals/sets.json` | Các nhóm đề đã đặt tên. Nhóm `K` gồm bảy đề mà bản 2.2.1 làm sai. Nhóm `R` gồm mười bốn đề chọn từ lần chạy bản 2.2.3, phần lớn là đề chưa xong hoặc sai |
+| `evals/probe_rules.py` | Chỉ thử phần ghi chú V Pro viết trước khi làm đề. **Lệnh này gọi mô hình thật và tốn token** |
 
-## Explanation
+## Giải thích
 
-### How the harness works
+### Harness hoạt động như thế nào
 
-Before the main model takes its first step, the harness reads the task with ordinary code. It works out which output files and formats are required, reads the attached documents and maps the web application if there is one. V Pro then writes a short note about rules that are easy to miss.
+Trước khi mô hình chính đi bước đầu tiên, harness đọc đề bằng mã thông thường. Nó xác định đề cần những tệp kết quả nào và theo khuôn dạng gì, đọc các tài liệu đi kèm, và lập bản đồ ứng dụng web nếu có. Sau đó V Pro viết một ghi chú ngắn về những quy định dễ bỏ sót.
 
-V Swift does most of the work from there, calling tools to run code, read documents, send web forms or use the desktop. V Flash reads long scans. When the quota of V Swift would force a long wait, V Pro takes that turn, and the other way round.
+Từ đó, V Swift làm phần lớn công việc, gọi công cụ để chạy mã, đọc tài liệu, gửi biểu mẫu web hoặc thao tác trên màn hình. V Flash đọc các bản scan dài. Khi hạn mức của V Swift buộc phải chờ lâu, V Pro làm thay lượt đó, và ngược lại.
 
-Web writes cannot be undone, so the model cannot send them straight from its own code. It has to use a dedicated tool that shows a preview first. When the model says it is done, code checks the output against the requirements found at the start and sends it back if something is missing.
+Dữ liệu đã ghi lên web thì không hoàn tác được, nên mô hình không được gửi thẳng từ mã của nó. Mô hình phải dùng một công cụ riêng, công cụ này luôn cho xem trước rồi mới gửi. Khi mô hình báo đã xong, mã sẽ đối chiếu kết quả với các yêu cầu đã xác định lúc đầu và trả lại nếu còn thiếu.
 
-### Why tasks run one at a time
+### Vì sao nên chạy từng đề một
 
-In round 1, every task shares one quota per API key, and each task has only 600 seconds. Tasks running side by side spend much of that time waiting for each other. The same happens when two people use one key at once, so ask the team before you start a run.
+Ở vòng 1, mọi đề dùng chung một hạn mức theo API key, và mỗi đề chỉ có 600 giây. Các đề chạy song song sẽ mất nhiều thời gian để chờ nhau. Hai người dùng chung một key cùng lúc cũng gặp tình trạng này, nên hãy hỏi cả đội trước khi chạy.
 
-### Known limits of 2.2.7
+### Hạn chế đã biết của bản 2.2.7
 
-Time is the main limit. In our last full run of the 100 public tasks, 94 finished and the other six ran out of time. When the gateway is slow, long desktop tasks suffer most, because every click needs a new model call.
+Hạn chế lớn nhất là thời gian. Trong lần chạy đủ 100 đề public gần nhất, 94 đề làm xong, sáu đề còn lại hết giờ. Khi gateway chậm, các đề màn hình dài bị ảnh hưởng nhiều nhất, vì mỗi lần bấm chuột đều cần thêm một lượt gọi mô hình.
 
-The harness retries a failed model and then moves to another one, but if all three fail at once it gives up after roughly 20 seconds instead of waiting for the gateway to recover.
+Khi một mô hình lỗi, harness thử lại rồi chuyển sang mô hình khác. Nhưng nếu cả ba cùng lỗi một lúc, harness dừng sau khoảng 20 giây chứ không chờ gateway hoạt động lại.
 
-On desktop tasks, the harness puts numbers on text, buttons and input boxes so the model can click by number. If the mouse pointer covers the border of a button or box, that item can go missing from the list until the pointer moves away.
+Ở đề màn hình, harness đánh số lên chữ, nút bấm và ô nhập để mô hình bấm theo số. Nếu con trỏ chuột che mất viền của một nút hoặc ô, mục đó có thể không có trong danh sách cho đến khi con trỏ rời đi.
 
-### Known gaps in the tests and answers
+### Những chỗ kiểm thử và đáp án còn thiếu
 
-The hand-made answers are ours, not the organizers', so treat them as a guide. Version 2.2.7 matched 29 of the 33 in our last full run.
+Đáp án làm tay là của đội, không phải của ban tổ chức, nên chỉ để tham khảo. Trong lần chạy đủ gần nhất, bản 2.2.7 khớp 29 trên 33 đáp án.
 
-The unit tests and the container tests in `test_e2e.py` pass on version 2.2.7. The Harbor tests in `test_harbor.py` were last run on an earlier version.
+Kiểm thử từng phần và kiểm thử trong container ở `test_e2e.py` đều đạt trên bản 2.2.7. Kiểm thử qua Harbor ở `test_harbor.py` được chạy lần cuối trên một bản cũ hơn.
 
-## Keeping the project safe
+## Giữ an toàn cho dự án
 
-This repository contains only the team's harness, its tests and our evaluation data. It does not include the organizers' starter kit, task files or graders, and it does not include our technical report, Dockerfile or image. To run anything you need the kit from the organizers.
+Kho mã này chỉ chứa harness của đội, bộ kiểm thử và dữ liệu đánh giá của đội. Ở đây không có bộ kit, tệp đề hay bộ chấm của ban tổ chức, cũng không có báo cáo kỹ thuật, Dockerfile hay image của đội. Muốn chạy bất cứ thứ gì, bạn cần bộ kit từ ban tổ chức.
 
-The harness code has no stored answers and no script written for a particular task. When it runs, it calls only the three models the organizers provide, through their gateway, and it receives the gateway address and API key at run time. No API key is stored in this repository.
+Mã của harness không chứa đáp án có sẵn và không có kịch bản viết riêng cho đề nào. Khi chạy, harness chỉ gọi ba mô hình ban tổ chức cung cấp, qua gateway của ban tổ chức, và chỉ nhận địa chỉ gateway cùng API key vào lúc chạy. Kho mã này không lưu API key nào.
 
-One folder needs care. `evals/answers/` holds our hand-made answers for 33 public tasks, and they repeat some sample data from those tasks. Only `evaluate.py` and the tests read them. The harness never does, and they were not part of our submission.
+Có một thư mục cần lưu ý. `evals/answers/` chứa đáp án đội tự làm tay cho 33 đề public, trong đó có lặp lại một ít dữ liệu mẫu của các đề này. Chỉ `evaluate.py` và bộ kiểm thử đọc thư mục này. Harness không bao giờ đọc, và các đáp án này không nằm trong bài nộp của đội.
 
-Never commit `.env.team` or an API key, and check logs and screenshots before you share them. Do not edit the job folder of a batch you plan to submit, because the contest rules forbid it. Keep this repository private while the contest is running.
+Không bao giờ commit `.env.team` hay API key, và hãy kiểm tra log cùng ảnh chụp màn hình trước khi chia sẻ. Không sửa thư mục job của lô bài bạn định nộp, vì thể lệ cuộc thi cấm việc này. Hãy giữ kho mã ở chế độ riêng tư trong suốt thời gian cuộc thi diễn ra.
